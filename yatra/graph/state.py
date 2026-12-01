@@ -5,6 +5,7 @@ from typing import Annotated, TypedDict
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
+from yatra.critic import Problem
 from yatra.itinerary import Itinerary
 from yatra.models import TripRequest
 from yatra.tools.destinations import Candidate
@@ -22,3 +23,7 @@ class TripState(TypedDict, total=False):  # total=False: keys may be absent, rea
     itinerary: Itinerary | None  # the Planner's plan; None after a failed planning run
     transport_options: list[TransportOption]  # every option the tools returned (the fix step reuses them)
     planned_request: TripRequest | None  # the request the itinerary was built for (the router's no-change guard)
+    critique: list[Problem]  # the Critic's findings on the current itinerary
+    attempts: int  # planner_fix calls so far for this plan (max 2)
+    best_itinerary: Itinerary | None  # the attempt with the fewest fails: what finalize shows
+    best_critique: list[Problem]  # the findings on best_itinerary

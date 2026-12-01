@@ -1,0 +1,128 @@
+"""Critic node: code checks, then (only if those pass) one Flash-Lite sense review. Routes to the
+fix call or to finalize, which writes the one reply the user sees."""
+
+import json
+import logging
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from yatra.critic import Problem, check_itinerary, fail, warn
+from yatra.graph.nodes.planner import MAX_FIX_ATTEMPTS, find_destination, format_itinerary
+from yatra.graph.state import TripState
+from yatra.itinerary import Itinerary
+from yatra.llm import get_structured
+from yatra.models import Destination, TripRequest
+
+logger = logging.getLogger(__name__)
+
+REVIEW_MODEL = "lite"  # DESIGN: the review is a judgement call on a finished plan; Flash-Lite is enough
+
+REVIEW_INSTRUCTIONS = """You check a family trip plan for India for clear mistakes only.
+Report a finding only if it is clearly wrong, in one of these ways:
+- wrong for the season or weather of the travel month (see best and avoid months);
+- unsuitable for a listed member (e.g. a steep trek for someone with limited mobility);
+- a place that is not in or near {destination};
+- travel within a day that cannot work in the time given.
+Don't comment on cost, transport choice, taste or style. Each finding names the day number and copies
+the activity title exactly. If the plan is fine, return an empty list.
+
+Destination and trip (JSON):
+{facts}"""
+
+
+class ReviewFinding(BaseModel):
+    # Groq strict mode: every field required; null stands for "not given".
+    day: int | None = Field(description="Day number the mistake is on")
+    activity: str | None = Field(description="The activity's title, copied exactly from the plan")
+    problem: str = Field(description="What is clearly wrong, and why")
+
+
+class Review(BaseModel):
+    findings: list[ReviewFinding] = Field(description="Clear mistakes only; an empty list if the plan is fine")
+
+
+def count_fails(problems: list[Problem]) -> int:
+    return sum(1 for p in problems if p.severity == "fail")  # sum of 1s = how many match
+
+
+def to_problem(finding: ReviewFinding, itinerary: Itinerary) -> Problem:
+    """A finding that names a real day and activity can be fixed: a fixable fail. A vague one
+    (no day, or an activity not in the plan) gives the fix call nothing to act on: a warning."""
+    day = next((d for d in itinerary.days if d.day == finding.day), None)  # next(..., None): first match or None
+    wanted = (finding.activity or "").strip().lower()
+    named = day is not None and wanted != "" and any(
+        wanted in a.title.lower() or a.title.lower() in wanted for a in day.activities
+    )
+    if named:
+        return fail("review", f"Day {finding.day}: '{finding.activity}': {finding.problem}")
+    return warn("review", finding.problem)
+
+
+def review(itinerary: Itinerary, request: TripRequest, destination: Destination) -> list[Problem]:
+    facts = {
+        "destination": destination.model_dump(include={"name", "type", "best_months", "avoid_months", "family_notes"}),
+        "month": request.month,
+        "members": [member.model_dump() for member in request.members],
+        "days": [day.model_dump() for day in itinerary.days],
+    }
+    prompt = [
+        SystemMessage(REVIEW_INSTRUCTIONS.format(
+            destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
+        )),
+        HumanMessage("Check the plan."),
+    ]
+    try:
+        result = get_structured(REVIEW_MODEL, Review).invoke(prompt)
+    except Exception:
+        # Rate limit on every provider (Groq's tokens-per-minute during retries), or an unusable reply:
+        # the code checks already passed, so finish without the review rather than fail the plan.
+        logger.warning("Sense review failed; continuing without it", exc_info=True)
+        return [warn("review", "The sense check was unavailable this time.")]
+    return [to_problem(finding, itinerary) for finding in result.findings]
+
+
+def critic(state: TripState) -> dict:
+    request = state.get("request") or TripRequest()
+    itinerary = state["itinerary"]
+    destination = find_destination(request)
+    problems = check_itinerary(itinerary, request, destination, state.get("transport_options", []))
+    if count_fails(problems) == 0:  # the review costs an LLM call: only on plans the code accepts
+        problems += review(itinerary, request, destination)
+
+    # Keep the attempt with the fewest fails: a fix can make things worse.
+    best, best_problems = state.get("best_itinerary"), state.get("best_critique", [])
+    if best is None or count_fails(problems) < count_fails(best_problems):
+        best, best_problems = itinerary, problems
+    return {"critique": problems, "best_itinerary": best, "best_critique": best_problems}
+
+
+def after_critic(state: TripState) -> str:
+    """Plain-code routing. Unfixable beats everything: retrying can't change the budget maths."""
+    problems = state.get("critique", [])
+    if any(p.severity == "fail" and not p.fixable for p in problems):
+        return "final"
+    if count_fails(problems) > 0 and state.get("attempts", 0) < MAX_FIX_ATTEMPTS:
+        return "fix"
+    return "final"
+
+
+def finalize(state: TripState) -> dict:
+    """The one reply for a plan: the best attempt, with whatever is still open listed for the user."""
+    itinerary = state["best_itinerary"]
+    problems = state.get("best_critique", [])
+    unfixable = [p for p in problems if p.severity == "fail" and not p.fixable]
+
+    lines = []
+    if unfixable:  # push back first (the impossible-request case), then still be useful
+        lines.append("This trip can't fit your budget.")
+        lines.extend(p.message for p in unfixable)
+        lines.append("You could raise the budget, shorten the trip, take fewer people, or pick a cheaper destination.\n")
+        lines.append("If you can stretch the budget:\n")
+    lines.append(format_itinerary(itinerary))
+    # Fails still open after the retries are shown like warnings: the user decides.
+    open_items = [p.message for p in problems if p not in unfixable]
+    if open_items:
+        lines.append("\nPlease check:")
+        lines.extend(f"- {message}" for message in open_items)
+    return {"messages": [AIMessage("\n".join(lines))]}

@@ -3,7 +3,7 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
 from yatra.graph.nodes import planner as planner_module
-from yatra.graph.nodes.planner import UNCHANGED_REPLY, plan_unchanged, planner, tools_for
+from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_unchanged, planner, tools_for
 from yatra.graph.router import decide_route
 from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft
 from yatra.models import Member, TripRequest
@@ -41,7 +41,7 @@ def test_unknown_destination_suggests_close_match_without_llm(fake_llm):
     fake_llm(planner_module, reply=never_called, structured=never_called)
     result = run_planner(TripRequest(destination="Shimlaa", origin="Delhi"))
     assert result["messages"][0].content == "I don't have data on Shimlaa yet. Did you mean Shimla?"
-    assert "itinerary" not in result
+    assert result["itinerary"] is None  # an earlier plan is cleared, so the Critic can't re-show it
 
 
 @pytest.mark.parametrize("request_, expected", [
@@ -66,7 +66,9 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
     assert itinerary.cost.excludes == ["return transport: no data"]
     assert len(result["transport_options"]) == 3  # SL, 3A, 2A, kept for the fix step
     assert result["planned_request"] == SHIMLA_TRIP
-    reply = result["messages"][0].content
+    assert "messages" not in result  # the Planner stores the plan; finalize writes the reply
+    assert result["attempts"] == 0 and result["best_itinerary"] is None  # a fresh critique history
+    reply = format_itinerary(itinerary)
     assert "(excludes return transport: no data)" in reply
     assert "Kalka Mail (12311), 3A, departs overnight" in reply
     assert "11:00–13:00 Mall Road walk (easy, suits Dad)" in reply
@@ -147,7 +149,7 @@ def test_real_plan_delhi_to_shimla(monkeypatch):
     with get_usage_metadata_callback() as usage:  # adds up tokens of every model call in the block
         result = run_planner(request, "Delhi se Shimla, 3 din, 4 log, Dad can't walk much, budget 60k")
 
-    print(result["messages"][0].content)
+    print(format_itinerary(result["itinerary"]) if result.get("itinerary") else result["messages"][0].content)
     totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     for model, counts in usage.usage_metadata.items():
         print(f"{model}: {counts['input_tokens']} in, {counts['output_tokens']} out")

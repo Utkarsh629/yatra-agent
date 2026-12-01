@@ -5,10 +5,12 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from yatra.critic import Problem
 from yatra.graph.nodes.clarify import clarify
+from yatra.graph.nodes.critic import after_critic, critic, finalize
 from yatra.graph.nodes.discovery import discovery
 from yatra.graph.nodes.intake import intake
-from yatra.graph.nodes.planner import plan_unchanged, planner
+from yatra.graph.nodes.planner import plan_unchanged, planner, planner_fix
 from yatra.graph.router import router
 from yatra.graph.state import TripState
 from yatra.itinerary import Activity, DayPlan, Itinerary, TripCost
@@ -20,7 +22,7 @@ from yatra.tools.transport import LastMile, TransportOption
 # LangGraph's own types (messages etc.) are always allowed; this adds ours. Pass to every checkpointer.
 CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
     TripRequest, Member, Candidate,
-    Itinerary, DayPlan, Activity, TripCost, TransportOption, LastMile,
+    Itinerary, DayPlan, Activity, TripCost, TransportOption, LastMile, Problem,
 ])
 
 
@@ -33,6 +35,9 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_node("discovery", discovery)
     builder.add_node("planner", planner)
     builder.add_node("plan_unchanged", plan_unchanged)
+    builder.add_node("critic", critic)
+    builder.add_node("planner_fix", planner_fix)
+    builder.add_node("finalize", finalize)
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "router")
@@ -40,10 +45,16 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_conditional_edges("router", lambda state: state["route"], {
         "clarify": "clarify", "discover": "discovery", "plan": "planner", "unchanged": "plan_unchanged",
     })
-    # Every reply ends the turn: the user answers the question, picks a destination, or reads the plan.
-    # shortcut: planner ends the turn until the Critic node exists (step 15).
+    # No itinerary means the Planner already replied (unknown destination, unusable draft).
+    builder.add_conditional_edges(
+        "planner", lambda state: "check" if state.get("itinerary") else "done", {"check": "critic", "done": END}
+    )
+    # The critic loop: fix at most MAX_FIX_ATTEMPTS times, then finalize writes the one reply.
+    builder.add_conditional_edges("critic", after_critic, {"fix": "planner_fix", "final": "finalize"})
+    builder.add_edge("planner_fix", "critic")
+    # Every other reply ends the turn: the user answers, picks a destination, or reads the plan.
     builder.add_edge("clarify", END)
     builder.add_edge("discovery", END)
-    builder.add_edge("planner", END)
     builder.add_edge("plan_unchanged", END)
+    builder.add_edge("finalize", END)
     return builder.compile(checkpointer=checkpointer)

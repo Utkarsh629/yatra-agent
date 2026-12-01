@@ -1,0 +1,265 @@
+"""The Critic node, planner_fix, finalize and the whole critic loop, with fake LLMs (no network)."""
+
+import pytest
+from langchain_core.callbacks import get_usage_metadata_callback
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from yatra.critic import fail, warn
+from yatra.graph import build as build_module
+from yatra.graph.build import CHECKPOINT_SERDE, build_graph
+from yatra.graph.nodes import critic as critic_module
+from yatra.graph.nodes import intake as intake_module
+from yatra.graph.nodes import planner as planner_module
+from yatra.graph.nodes.critic import Review, ReviewFinding, after_critic, critic, finalize, to_problem
+from yatra.graph.nodes.planner import FRESH_CRITIQUE, MAX_FIX_ATTEMPTS, format_itinerary, planner_fix
+from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
+from yatra.models import Member, TripRequest, destinations_by_name
+from yatra.tools.transport import search_transport
+
+SHIMLA = destinations_by_name()["shimla"]
+TRIP = TripRequest(origin="Delhi", destination="Shimla", days=2, group_size=4, budget_total_inr=60_000,
+                   members=[Member(label="Dad", age_group="senior", mobility="limited")])
+OPTIONS = search_transport("train", "Delhi", SHIMLA).options  # the real saved options (SL, 3A, 2A)
+SL, THREE_A = (next(o for o in OPTIONS if o.travel_class == c) for c in ("SL", "3A"))
+
+
+def draft(outbound: str | None = THREE_A.id, back: str | None = THREE_A.id, days: int = 2) -> PlannerDraft:
+    plan = [DayPlan(day=n, title=f"Day {n}", activities=[
+        Activity(start="11:00", end="13:00", title="Mall Road walk", effort="easy", suits=["Dad"]),
+    ]) for n in range(1, days + 1)]
+    return PlannerDraft(outbound_option_id=outbound, return_option_id=back, days=plan, notes=None)
+
+
+def state_for(plan: PlannerDraft, request: TripRequest = TRIP, **extra) -> dict:
+    itinerary = build_itinerary(plan, OPTIONS, SHIMLA, request)
+    return {"request": request, "itinerary": itinerary, "transport_options": OPTIONS, **extra}
+
+
+def never_called(prompt):
+    raise AssertionError("this LLM call should not happen")
+
+
+# ---- after_critic: plain routing ----
+
+@pytest.mark.parametrize("critique, attempts, route", [
+    ([], 0, "final"),
+    ([warn("budget", "w")], 0, "final"),  # warnings never retry
+    ([fail("pace", "f")], 0, "fix"),
+    ([fail("pace", "f")], MAX_FIX_ATTEMPTS, "final"),  # retries used up
+    ([fail("pace", "f"), fail("budget", "too poor", fixable=False)], 0, "final"),  # unfixable wins
+])
+def test_after_critic(critique, attempts, route):
+    assert after_critic({"critique": critique, "attempts": attempts}) == route
+
+
+# ---- critic node: review only on code-clean plans; specific findings fail, vague ones warn ----
+
+def test_review_skipped_when_code_checks_fail(fake_llm):
+    fake_llm(critic_module, structured=never_called)
+    result = critic(state_for(draft(outbound="made-up")))
+    assert [p.check for p in result["critique"]] == ["transport"]
+
+
+def test_specific_review_finding_is_a_fixable_fail(fake_llm):
+    finding = ReviewFinding(day=1, activity="Mall Road walk", problem="Dad can't manage the slope.")
+    fake_llm(critic_module, structured=lambda prompt: Review(findings=[finding]))
+    [problem] = critic(state_for(draft()))["critique"]
+    assert (problem.severity, problem.check, problem.fixable) == ("fail", "review", True)
+    assert problem.message == "Day 1: 'Mall Road walk': Dad can't manage the slope."
+
+
+@pytest.mark.parametrize("day, activity", [(None, "Mall Road walk"), (1, None), (1, "Rafting"), (9, "Mall Road walk")])
+def test_vague_review_finding_is_a_warning(day, activity):
+    itinerary = state_for(draft())["itinerary"]
+    finding = ReviewFinding(day=day, activity=activity, problem="Seems off.")
+    assert to_problem(finding, itinerary).severity == "warn"
+
+
+def test_failed_review_call_becomes_a_warning(fake_llm):
+    def rate_limited(prompt):
+        raise RuntimeError("429 tokens per minute")
+
+    fake_llm(critic_module, structured=rate_limited)
+    [problem] = critic(state_for(draft()))["critique"]
+    assert (problem.severity, problem.message) == ("warn", "The sense check was unavailable this time.")
+
+
+def test_best_attempt_is_kept_when_a_fix_gets_worse(fake_llm):
+    fake_llm(critic_module, structured=never_called)
+    earlier = state_for(draft(outbound="made-up"))  # 1 fail
+    worse = state_for(draft(outbound="made-up", back="made-up"),  # 2 fails
+                      best_itinerary=earlier["itinerary"], best_critique=[fail("transport", "one")])
+    result = critic(worse)
+    assert result["best_itinerary"] is earlier["itinerary"]
+
+
+# ---- planner_fix: one call, the saved options, the real fare ----
+
+def test_fix_sees_problems_and_every_saved_option_and_gets_the_real_fare(fake_llm):
+    prompts = []
+
+    def switch_to_sleeper(prompt):
+        prompts.append(prompt)
+        return draft(outbound=SL.id, back=SL.id)
+
+    fake_llm(planner_module, structured=switch_to_sleeper)
+    state = state_for(draft(), critique=[fail("budget", "Over budget: choose cheaper transport.")], attempts=0)
+    result = planner_fix(state)
+
+    sent = prompts[0][1].content  # the HumanMessage with the work to fix
+    assert "Over budget: choose cheaper transport." in sent
+    assert all(option.id in sent for option in OPTIONS)
+    assert result["itinerary"].outbound.fare_min_inr == SL.fare_min_inr  # the tool's fare, from the saved list
+    assert result["attempts"] == 1
+
+
+def test_fix_with_an_invented_id_is_dropped_again(fake_llm):
+    fake_llm(planner_module, structured=lambda prompt: draft(outbound="still-made-up"))
+    result = planner_fix(state_for(draft(), critique=[fail("transport", "pick one")], attempts=0))
+    assert result["itinerary"].outbound is None  # the Critic will flag it again
+
+
+def test_failed_fix_call_keeps_the_plan_and_finalizes(fake_llm):
+    def down(prompt):
+        raise RuntimeError("every provider rate-limited")
+
+    fake_llm(planner_module, structured=down)
+    result = planner_fix(state_for(draft(), critique=[fail("pace", "too many")], attempts=0))
+    assert result == {"attempts": MAX_FIX_ATTEMPTS}  # no new itinerary; after_critic will finalize
+
+
+# ---- finalize ----
+
+def test_finalize_explains_an_unfixable_budget_first():
+    best = state_for(draft())["itinerary"]
+    problems = [fail("budget", "Even the cheapest version costs about ₹30,000.", fixable=False),
+                warn("arrival_day", "Day 1 starts early.")]
+    text = finalize({"best_itinerary": best, "best_critique": problems})["messages"][0].content
+    assert text.startswith("This trip can't fit your budget.\nEven the cheapest version costs about ₹30,000.")
+    assert text.index("If you can stretch the budget:") < text.index("Shimla: 2-day plan")
+    assert text.endswith("Please check:\n- Day 1 starts early.")
+
+
+# ---- the whole graph ----
+
+def run_graph(fake_llm, request: TripRequest, planner_drafts: list, review: Review | None = None):
+    """One chat turn through the real graph with fake models. Returns (state, planner structured calls)."""
+    fake_llm(intake_module, structured=lambda prompt: request)
+    drafts = iter(planner_drafts)
+    calls = []
+
+    def next_draft(prompt):
+        calls.append(prompt)
+        return next(drafts)
+
+    # The Planner's tool loop: one train search, after which the early stop ends the loop.
+    search = AIMessage("", tool_calls=[{"name": "search_trains", "args": {"origin": "Delhi", "destination": "Shimla"},
+                                        "id": "1", "type": "tool_call"}])
+    fake_llm(planner_module, reply=lambda prompt: search, structured=next_draft)
+    fake_llm(critic_module, structured=(lambda prompt: review) if review else never_called)
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    state = graph.invoke({"messages": [HumanMessage("plan it")]}, {"configurable": {"thread_id": "t"}})
+    return state, calls
+
+
+def test_graph_fixes_an_invalid_id_from_the_saved_options(fake_llm):
+    state, calls = run_graph(fake_llm, TRIP, [draft(outbound="made-up"), draft()], review=Review(findings=[]))
+    assert len(calls) == 2  # the Planner's draft, then one fix
+    assert state["attempts"] == 1
+    replies = [m for m in state["messages"] if isinstance(m, AIMessage)]
+    assert len(replies) == 1  # one reply per turn, from finalize
+    assert f"₹{THREE_A.fare_min_inr:,} per person (estimated)" in replies[0].content
+    assert "Please check" not in replies[0].content
+
+
+def test_graph_skips_retries_for_an_impossible_budget(fake_llm):
+    poor = TRIP.model_copy(update={"budget_total_inr": 5_000})
+    state, calls = run_graph(fake_llm, poor, [draft()])
+    assert len(calls) == 1  # no fix call: no plan change can fix the budget
+    reply = state["messages"][-1].content
+    assert reply.startswith("This trip can't fit your budget.")
+    assert "over the budget of ₹5,000" in reply
+
+
+def test_unknown_destination_after_a_plan_skips_the_critic(fake_llm):
+    old = state_for(draft())
+    fake_llm(intake_module, structured=lambda prompt: TRIP.model_copy(update={"destination": "Leh"}))
+    fake_llm(planner_module, reply=never_called, structured=never_called)
+    fake_llm(critic_module, structured=never_called)
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    config = {"configurable": {"thread_id": "t"}}
+    graph.update_state(config, {**old, "planned_request": TRIP, "messages": [AIMessage("the Shimla plan")]})
+    state = graph.invoke({"messages": [HumanMessage("Leh instead")]}, config)
+    assert state["itinerary"] is None
+    assert state["messages"][-1].content.startswith("I don't have data on Leh yet.")
+
+
+# ---- integration test: real model, a tight budget that should need a fix ----
+
+@pytest.mark.integration
+def test_tight_budget_gets_fixed_to_a_cheaper_class(monkeypatch):
+    """Run: LLM_PROVIDER=groq uv run pytest -m integration tests/test_critic_loop.py -s
+    Budget sits between the sleeper and 3A totals (computed from data/, so spot-check edits can't
+    break it): a 3A pick fails as fixable, and the fix should switch to SL."""
+    monkeypatch.setenv("LLM_CACHE", "false")  # a cached reply reports no tokens
+    request = TripRequest(origin="Delhi", destination="Shimla", days=3, group_size=4, transport="train",
+                          members=[Member(label="Dad", age_group="senior", mobility="limited")])
+    sleeper_total = build_itinerary(draft(SL.id, SL.id, 3), OPTIONS, SHIMLA, request).cost.total_min_inr
+    three_a_total = build_itinerary(draft(THREE_A.id, THREE_A.id, 3), OPTIONS, SHIMLA, request).cost.total_min_inr
+    budget = (sleeper_total + three_a_total) // 2
+    message = f"Delhi se Shimla, 3 din, 4 log, Dad can't walk much, train se, total budget {budget} rupees"
+
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    with get_usage_metadata_callback() as usage:  # adds up every model call in the turn
+        state = graph.invoke({"messages": [HumanMessage(message)]}, {"configurable": {"thread_id": "tight-budget"}})
+    print(f"Budget {budget}: SL plan {sleeper_total}, 3A plan {three_a_total}")
+    print(state["messages"][-1].content)
+    print(f"attempts: {state.get('attempts')}, open problems: {[p.message for p in state.get('best_critique', [])]}")
+    for model, counts in usage.usage_metadata.items():
+        print(f"{model}: {counts['input_tokens']} in, {counts['output_tokens']} out")
+    print(f"Total for the turn: {sum(c['total_tokens'] for c in usage.usage_metadata.values())} tokens")
+
+    assert state["request"].budget_total_inr == budget, "Intake should extract the budget"
+    best = state["best_itinerary"]
+    assert best is not None
+    assert best.cost.total_min_inr <= budget, "the final plan should fit the budget"
+
+
+@pytest.mark.integration
+def test_real_fix_loop_switches_an_over_budget_3a_draft_to_sl(monkeypatch):
+    """Run: LLM_PROVIDER=groq uv run pytest -m integration tests/test_critic_loop.py -s -k real_fix_loop
+    Intake and the Planner are faked (the Planner's first draft picks 3A, over budget); the critic,
+    planner_fix, the second critic pass (with the Flash-Lite review) and finalize are real."""
+    monkeypatch.setenv("LLM_CACHE", "false")  # a cached reply reports no tokens
+    request = TripRequest(origin="Delhi", destination="Shimla", days=3, group_size=4, transport="train",
+                          members=[Member(label="Dad", age_group="senior", mobility="limited")])
+    sleeper_total = build_itinerary(draft(SL.id, SL.id, 3), OPTIONS, SHIMLA, request).cost.total_min_inr
+    three_a_total = build_itinerary(draft(THREE_A.id, THREE_A.id, 3), OPTIONS, SHIMLA, request).cost.total_min_inr
+    request = request.model_copy(update={"budget_total_inr": (sleeper_total + three_a_total) // 2})
+    first = build_itinerary(draft(THREE_A.id, THREE_A.id, 3), OPTIONS, SHIMLA, request)
+
+    def fake_planner(state):
+        return {"itinerary": first, "transport_options": OPTIONS, "planned_request": request, **FRESH_CRITIQUE}
+
+    # build_graph looks these names up in its own module when it runs, so patch them there.
+    monkeypatch.setattr(build_module, "intake", lambda state: {"request": request})
+    monkeypatch.setattr(build_module, "planner", fake_planner)
+
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    with get_usage_metadata_callback() as usage:  # adds up every model call in the turn
+        state = graph.invoke({"messages": [HumanMessage("plan it")]}, {"configurable": {"thread_id": "fix-loop"}})
+
+    print(f"Budget {request.budget_total_inr}: SL plan {sleeper_total}, 3A plan {three_a_total}")
+    print("---- first draft (faked Planner) ----\n" + format_itinerary(first))
+    print("---- fixed draft (real planner_fix) ----\n" + format_itinerary(state["itinerary"]))
+    print(f"attempts: {state['attempts']}; second Critic pass: {[(p.severity, p.message) for p in state['critique']]}")
+    for model, counts in usage.usage_metadata.items():
+        print(f"{model}: {counts['input_tokens']} in, {counts['output_tokens']} out")
+    print(f"Total for the loop: {sum(c['total_tokens'] for c in usage.usage_metadata.values())} tokens")
+
+    assert state["attempts"] == 1
+    fixed = state["itinerary"]
+    assert fixed.outbound is not None and fixed.outbound.travel_class == "SL"
+    assert fixed.return_trip is not None and fixed.return_trip.travel_class == "SL"
+    assert [p for p in state["critique"] if p.severity == "fail"] == []  # the second pass, incl. the review

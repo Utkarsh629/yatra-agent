@@ -4,29 +4,40 @@ import difflib
 import json
 import logging
 
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
-from yatra.agents import run_agent_to_schema, run_with_fallback
+from yatra.agents import FINAL_ATTEMPTS, run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
 from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
 )
-from yatra.llm import get_models
+from yatra.llm import get_models, get_structured, is_bad_generation
 from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.tools.destinations import DEFAULT_DAYS
-from yatra.tools.transport import TransportOption, TransportResult, search_flights_tool, search_trains_tool
+from yatra.tools.transport import (
+    TransportOption, TransportResult, for_model, search_flights_tool, search_trains_tool,
+)
 
 logger = logging.getLogger(__name__)
 
 PLANNER_MODEL = "flash"  # DESIGN: agents use Flash
 MAX_TOOL_CALLS = 4  # trains and/or flights, with headroom for one retry
+MAX_FIX_ATTEMPTS = 2  # DESIGN: the Critic sends a plan back at most twice
 
-INSTRUCTIONS = """You plan a day-by-day trip in India for a family or friend group.
+INTRO = "You plan a day-by-day trip in India for a family or friend group.\n\n"
 
-First search transport with the tools you have, from the origin to the destination in the trip facts
+SEARCH_STEP = """First search transport with the tools you have, from the origin to the destination in the trip facts
 (one search per tool is enough). Then write the plan:
-- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
+"""
+
+FIX_STEP = """A checker found problems in the plan below. Fix only these problems and return the full plan.
+The transport options from the earlier search are listed with it: choose from them, there is no new search.
+The rules still apply:
+"""
+
+# Shared by the Planner and planner_fix, so the two can never drift apart.
+RULES = """- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
 - Day 1 starts after arrival (journey hours plus any road hours). After an overnight journey,
   start mid-morning and keep day 1 light.
 - On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
@@ -150,12 +161,12 @@ def format_itinerary(itinerary: Itinerary) -> str:
     return "\n".join(lines)
 
 
-def planner(state: TripState) -> dict:
-    request = state.get("request") or TripRequest()
-    destination = destinations_by_name().get((request.destination or "").strip().lower())
-    if destination is None:  # no LLM call: we can't cost a place we have no data on
-        return {"messages": [AIMessage(unknown_destination_reply(request.destination or "that place"))]}
+def find_destination(request: TripRequest) -> Destination | None:
+    return destinations_by_name().get((request.destination or "").strip().lower())
 
+
+def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, list[str]]:
+    """The rules text (with trip facts) and the assumptions behind the defaults it applies."""
     assumptions = []
     days = request.days
     if days is None:
@@ -170,12 +181,29 @@ def planner(state: TripState) -> dict:
     assumptions.append(f"Return departure time unknown; the last day ends by {LAST_DAY_ENDS_BY}.")
 
     facts = trip_facts(request, destination, days, pace)
-    system = INSTRUCTIONS.format(
+    rules = RULES.format(
         days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
-        destination=destination.name,
-        facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
+        destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )
-    prompt = [SystemMessage(system), state["messages"][-1]]  # the latest message keeps nuance
+    return rules, assumptions
+
+
+# A new plan starts with an empty critique history (see the Critic node).
+FRESH_CRITIQUE = {"attempts": 0, "critique": [], "best_itinerary": None, "best_critique": []}
+
+
+def planner(state: TripState) -> dict:
+    """Drafts and stores the itinerary; the Critic checks it and finalize writes the reply.
+    Replies itself only when there is no plan to check (unknown destination, unusable draft)."""
+    request = state.get("request") or TripRequest()
+    destination = find_destination(request)
+    if destination is None:  # no LLM call: we can't cost a place we have no data on
+        # Clear any earlier plan, so the Critic doesn't re-check and re-show a stale one.
+        return {"messages": [AIMessage(unknown_destination_reply(request.destination or "that place"))],
+                "itinerary": None, "planned_request": None}
+
+    rules, assumptions = plan_setup(request, destination)
+    prompt = [SystemMessage(INTRO + SEARCH_STEP + rules), state["messages"][-1]]  # latest message keeps nuance
     tools = tools_for(request)
 
     conversation, draft = run_with_fallback(
@@ -195,13 +223,52 @@ def planner(state: TripState) -> dict:
     for result in results:
         assumptions.extend(result.assumptions)
 
-    itinerary = build_itinerary(draft, options, destination, request, assumptions)
     return {
-        "messages": [AIMessage(format_itinerary(itinerary))],
-        "itinerary": itinerary,
+        "itinerary": build_itinerary(draft, options, destination, request, assumptions),
         "transport_options": options,
         "planned_request": request,
+        **FRESH_CRITIQUE,  # ** unpacks the dict's keys into this one
     }
+
+
+def planner_fix(state: TripState) -> dict:
+    """One structured call (no tool loop) that fixes the Critic's fails, choosing transport from the
+    options saved from the Planner's search. Per-call fallback is safe: the prompt is our own text."""
+    request = state["request"]
+    itinerary = state["itinerary"]
+    options = state.get("transport_options", [])
+    attempts = state.get("attempts", 0) + 1
+    destination = find_destination(request)
+    rules, _ = plan_setup(request, destination)
+
+    current = PlannerDraft(
+        outbound_option_id=itinerary.outbound.id if itinerary.outbound else None,
+        return_option_id=itinerary.return_trip.id if itinerary.return_trip else None,
+        days=itinerary.days, notes=itinerary.notes,
+    )
+    work = {
+        "problems": [p.message for p in state.get("critique", []) if p.severity == "fail"],
+        "plan": current.model_dump(),
+        "transport_options": [for_model(option) for option in options],
+    }
+    prompt = [SystemMessage(INTRO + FIX_STEP + rules),
+              HumanMessage(json.dumps(work, ensure_ascii=False, separators=(",", ":")))]
+    fixer = get_structured(PLANNER_MODEL, PlannerDraft).with_retry(
+        retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS, wait_exponential_jitter=False,
+    )
+    try:
+        draft = fixer.invoke(prompt)
+    except Exception:
+        # Rate limit on every provider, or still unusable: keep the plan we have. Using up the
+        # attempts sends the Critic straight to finalize, which shows the open problems as warnings.
+        logger.warning("planner_fix failed; finalizing with the current plan", exc_info=True)
+        return {"attempts": MAX_FIX_ATTEMPTS}
+    if not draft.days:
+        logger.warning("planner_fix returned an empty plan; finalizing with the current plan")
+        return {"attempts": MAX_FIX_ATTEMPTS}
+    # Same saved options as the Planner's: an id the search never returned is dropped again.
+    fixed = build_itinerary(draft, options, destination, request, itinerary.assumptions)
+    return {"itinerary": fixed, "attempts": attempts}
 
 
 def plan_unchanged(state: TripState) -> dict:

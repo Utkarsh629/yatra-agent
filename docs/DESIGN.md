@@ -65,11 +65,13 @@ flowchart TD
     I --> R{Router<br/>plain code}
     R -- missing details --> C[Clarify<br/>asks one question]
     R -- no destination --> D[[Discovery agent<br/>pgvector search, ranking]]
-    R -- ready to plan --> P[[Planner agent<br/>train, flight, budget tools]]
+    R -- ready to plan --> P[[Planner agent<br/>train, flight tools]]
+    R -- plan unchanged --> N[Fixed reply<br/>no LLM call]
     D -- user picks --> P
-    P -- draft --> K[Critic<br/>code checks + 1 LLM review]
-    K -- retry with fixes, max 2 --> P
-    K -- all checks pass --> F[Final itinerary]
+    P -- draft --> K[Critic<br/>code checks + 1 Flash-Lite review]
+    K -- fixable fails, max 2 --> X[Fix call<br/>1 structured call, saved options]
+    X --> K
+    K -- clean, warnings only, unfixable or retries used --> F[Finalize<br/>best attempt + open problems]
 ```
 
 | Node | Type | Model | Job |
@@ -79,7 +81,9 @@ flowchart TD
 | Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
 | Discovery | Agent (tool loop, max 3 tool calls) | Flash | Tool: search destinations (SQL filters incl. season + pgvector; no separate season tool, the SQL already excludes avoid-months and ranks best-months first). Returns 3–4 ranked options with reasons. Code then drops any pick not returned by the tool, off-season or over budget |
 | Planner | Agent (tool loop, max 4 tool calls) | Flash | Tools by transport preference: train → search trains, flight → search flights, any → both, no origin → none (both legs unpriced, labeled). Day 1 = arrival day, last day = departure day, both counted in `days`; day 1 starts after arrival (overnight → mid-morning, lighter day); last day ends by 16:00 (return departure time unknown, labeled). Missing days → 4, missing pace → moderate, both labeled. Prompt rules: travel to and from the destination is not an activity (getting to a day-trip spot is part of that activity); at most `MAX_ACTIVITIES_PER_DAY[pace]` activities a day (relaxed 3, moderate 4, packed 6; the Critic checks the same constant); meals, hotel check-in and rest are not listed as activities; use only option ids that appear in the tool results. Unknown destination → close matches, no LLM call. Returns a `PlannerDraft` (no money); code attaches the real options and computes the cost into an `Itinerary` |
-| Critic | Code + 1 LLM call | Flash | Code checks (`yatra/critic.py`), each returning problems marked **fail** or **warn**. Principle: fail on facts and our own rules, warn on assumptions. Fails: transport leg missing while saved options exist (invalid or no id; the message lists the valid ids); budget over (fixable: cheaper option) or **unfixable** when even the cheapest saved option both ways plus ground cost exceeds it; day count / numbering; overlapping activities; more than `MAX_ACTIVITIES_PER_DAY[pace]` activities (everything listed counts); last-day activity after 16:00; a day-1 activity starting before the journey ends, when the outbound leg has a known departure slot (curated trains). Warns: leg unpriced with no options (no data); budget inside the fare range; a day-1 activity starting before the journey ends when the leg has no slot (flights, estimated trains: the end time rests on the assumed 08:00 departure); day 1 too soon after an assumed arrival (departure hour assumed: morning 07:00, evening 18:00, overnight 22:00, no slot 08:00; +1 h to settle in; after an overnight journey no earlier than 10:00) or not lighter (max − 1 activities) after an overnight journey. LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries for fixable fails; unfixable fails skip retries and the reply explains the minimum cost; then return best plan with warnings |
+| Critic | Code + 1 LLM call | Flash-Lite | Code checks (`yatra/critic.py`), each returning problems marked **fail** or **warn**. Principle: fail on facts and our own rules, warn on assumptions. Fails: transport leg missing while saved options exist (invalid or no id; the message lists the valid ids); budget over (fixable: cheaper option) or **unfixable** when even the cheapest saved option both ways plus ground cost exceeds it; day count / numbering; overlapping activities; more than `MAX_ACTIVITIES_PER_DAY[pace]` activities (everything listed counts); last-day activity after 16:00; a day-1 activity starting before the journey ends, when the outbound leg has a known departure slot (curated trains). Warns: leg unpriced with no options (no data); budget inside the fare range; a day-1 activity starting before the journey ends when the leg has no slot (flights, estimated trains: the end time rests on the assumed 08:00 departure); day 1 too soon after an assumed arrival (departure hour assumed: morning 07:00, evening 18:00, overnight 22:00, no slot 08:00; +1 h to settle in; after an overnight journey no earlier than 10:00) or not lighter (max − 1 activities) after an overnight journey. LLM review (Flash-Lite, `get_structured` per-call fallback) runs only when the code checks have no fails, and reports only clear mistakes: wrong for the season, unsuitable for a listed member, a place not in or near the destination, travel that can't work. A finding that names a real day and activity is a fixable fail; a vague one (no day, or an activity not in the plan) is a warning. A failed review call becomes a warning; the plan still finishes. Max 2 fix calls for fixable fails; unfixable fails skip retries. The best attempt (fewest fails) is kept, since a fix can make things worse |
+| Fix call (`planner_fix`) | Single LLM call (structured) | Flash | Gets the current draft, the fail messages and every transport option saved from the Planner's search; returns a corrected `PlannerDraft`. No tool loop; options are attached by id from the same saved list. Per-call fallback (the prompt is our own text). Shares the Planner's rules text. If the call fails, the current plan is finalized with its problems listed |
+| Finalize | Plain code | — | Writes the one reply per plan from the best attempt. An unfixable budget comes first ("This trip can't fit your budget", the minimum cost, what to change), then the plan under "If you can stretch the budget:". Open fails and warnings are listed under "Please check:" |
 
 Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later.
 
@@ -195,8 +199,9 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | asked | Details Clarify has already asked about; each is asked at most once so an unanswerable question can't loop |
 | candidates | Discovery's checked picks, best first (the user picks one by number or name; Intake sets `destination`) |
 | itinerary | `Itinerary`: transport to and back (real `TransportOption`s), days → activities (HH:MM times, effort, which members each suits), `TripCost`, notes, assumptions. Ground cost = cost/day × planned days, labeled (overnight-train nights not deducted). Any unpriced leg counts ₹0 and the displayed total names it ("excludes outbound transport: no data") |
-| critique | Problems found by the critic |
-| attempts | Planner retries so far (max 2) |
+| critique | `Problem`s on the current itinerary: severity fail / warn, check name, message, fixable |
+| best_itinerary, best_critique | The attempt with the fewest fails and its problems: what finalize shows |
+| attempts | Fix calls so far for this plan (max 2); reset by each new Planner run |
 
 ## API, frontend, auth and deployment
 
@@ -250,6 +255,8 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 | Season trap | Kerala backwaters in peak monsoon | 2 |
 | Impossible request | ₹5k for 6 people, 7 days in Ladakh — agent should push back | 1 |
 | Hinglish input | "Ooty jaana hai 4 din, 2 bachhe, budget 40k" | 2 |
+
+**Pass rate counts code-check failures only:** a trip passes when the final plan has no code-check fail (`yatra/critic.py`). The LLM review's findings are not part of the metric: they are model judgement, and a metric that depends on a model's opinion would move with the model.
 
 **Metrics per run:** constraint pass rate; average critic retries; average LLM calls, latency and tokens per trip; push-back correctness on impossible requests.
 
