@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -11,6 +12,7 @@ from yatra.graph.nodes.discovery import (
 )
 from yatra.models import Member, TripRequest
 from yatra.tools import destinations as destinations_module
+from tests.conftest import FakeLLM
 from yatra.tools.destinations import Candidate, SearchResult, search_destinations_tool
 
 
@@ -120,6 +122,37 @@ def test_discovery_node_end_to_end_with_fakes(fake_llm, monkeypatch):
     assert "assumed 4 days" in result["messages"][0].content
 
 
+def test_discovery_restarts_whole_run_on_groq_when_gemini_fails_mid_loop(monkeypatch):
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
+    search_call = AIMessage("", tool_calls=[{"name": "search_destinations", "args": {"query": "hills", "group_size": 4},
+                                             "id": "1", "type": "tool_call"}])
+    gemini_replies = iter([search_call])
+
+    def gemini_reply(prompt):
+        reply = next(gemini_replies, None)  # None once the iterator is used up
+        if reply is None:  # Gemini's 2nd call, mid-loop: quota gone
+            raise ModelRateLimitError("429")
+        return reply
+
+    groq_prompts = []
+    groq_replies = iter([search_call, AIMessage("Ooty is best.")])
+
+    def groq_reply(prompt):
+        groq_prompts.append(list(prompt))
+        return next(groq_replies)
+
+    def pick_ooty(prompt):
+        return DiscoveryResult(picks=[Pick(name="Ooty", reason="r1")])
+
+    monkeypatch.setattr(discovery_module, "get_models", lambda kind: {
+        "gemini": FakeLLM(reply=gemini_reply, structured=pick_ooty),
+        "groq": FakeLLM(reply=groq_reply, structured=pick_ooty),
+    })
+    result = discovery({"messages": [HumanMessage("hills")], "request": TripRequest(group_size=4)})
+    assert len(groq_prompts[0]) == 2  # Groq started fresh: system prompt + user message, nothing from Gemini
+    assert [c.name for c in result["candidates"]] == ["Ooty"]
+
+
 # ---- integration tests: real Gemini + Neon ----
 
 @pytest.mark.integration
@@ -127,7 +160,7 @@ def test_hill_station_in_december_then_pick_first():
     graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
     config = {"configurable": {"thread_id": "discovery-test"}}
 
-    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4")]}, config)
+    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4 people")]}, config)
     print(state["messages"][-1].text)  # visible with pytest -s: judge the reasons yourself
     assert state["route"] == "discover"
     candidates = state["candidates"]

@@ -3,13 +3,13 @@
 import json
 import logging
 
-from langchain_core.exceptions import OutputParserException
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from yatra.agents import run_tool_agent
 from yatra.graph.state import TripState
-from yatra.llm import get_llm
+from yatra.llm import FALLBACK_ERRORS, get_models, is_bad_generation, structured
 from yatra.models import TripRequest
 from yatra.tools.destinations import STAY_SHARE_OF_BUDGET, Candidate, SearchResult, search_destinations_tool
 
@@ -120,29 +120,46 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
     return "\n".join(lines)
 
 
+def run_discovery(
+    provider: str, llm: BaseChatModel, prompt: list[AnyMessage]
+) -> tuple[list[AnyMessage], DiscoveryResult]:
+    """One full agent run on one model: the tool loop, then the structured final answer.
+    The final answer uses the same model (no per-call fallback), so providers never mix in one run."""
+    conversation = run_tool_agent(llm, [search_destinations_tool], prompt, MAX_TOOL_CALLS)
+    finisher = structured(provider, llm, DiscoveryResult).with_retry(
+        retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS,
+        wait_exponential_jitter=False,
+    )
+    try:
+        result = finisher.invoke([*conversation, HumanMessage(FINAL_ASK)])
+    except Exception as error:
+        if not is_bad_generation(error):
+            raise  # rate limits etc. reach discovery(), which restarts on the next provider
+        logger.warning("Discovery final answer unusable after %d attempts", FINAL_ATTEMPTS)
+        result = None
+    return conversation, result or DiscoveryResult(picks=[])
+
+
 def discovery(state: TripState) -> dict:
     request = state.get("request") or TripRequest()
     facts, assumptions = trip_facts(request)
-    llm = get_llm(DISCOVERY_MODEL)
 
     # The latest user message keeps nuance the extracted facts may miss.
     prompt = [
         SystemMessage(INSTRUCTIONS.format(max_calls=MAX_TOOL_CALLS, facts=json.dumps(facts, ensure_ascii=False))),
         state["messages"][-1],
     ]
-    conversation = run_tool_agent(llm, [search_destinations_tool], prompt, MAX_TOOL_CALLS)
-
-    finisher = llm.with_structured_output(DiscoveryResult).with_retry(
-        retry_if_exception_type=(OutputParserException,), stop_after_attempt=FINAL_ATTEMPTS,
-        wait_exponential_jitter=False,
-    )
-    try:
-        result = finisher.invoke([*conversation, HumanMessage(FINAL_ASK)])
-    except OutputParserException:
-        logger.warning("Discovery final answer unparseable after %d attempts", FINAL_ATTEMPTS)
-        result = None
-    if result is None:
-        result = DiscoveryResult(picks=[])
+    # Whole-run fallback: if Gemini fails mid-loop, restart from the original prompt on the next
+    # provider, so Groq never sees Gemini's content blocks or thought signatures.
+    models = list(get_models(DISCOVERY_MODEL).items())  # [(provider, model), ...]
+    for attempt, (provider, llm) in enumerate(models, start=1):
+        try:
+            conversation, result = run_discovery(provider, llm, prompt)
+            break
+        except FALLBACK_ERRORS:
+            if attempt == len(models):
+                raise  # no provider left
+            logger.warning("Discovery on %s failed; restarting on the next provider", provider, exc_info=True)
 
     kept, search_assumptions = keep_valid_picks(
         result.picks, search_results(conversation), request.month, facts.get("budget_total_inr")

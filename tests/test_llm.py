@@ -1,7 +1,99 @@
-from yatra.llm import document_text, query_text
+import pytest
+from langchain_core.exceptions import ModelRateLimitError, OutputParserException
+from langchain_core.runnables import RunnableLambda
+
+from tests.conftest import FakeLLM, groq_bad_request
+from yatra import llm as llm_module
+from yatra.llm import (
+    document_text, get_llm, get_models, get_structured, is_bad_generation, query_text, structured,
+)
+from yatra.models import TripRequest
 
 
 def test_embedding_text_formats():
     # Exact formats from the Gemini docs; docs and queries must stay consistent.
     assert document_text("Ooty", "Hill station") == "title: Ooty | text: Hill station"
     assert query_text("hills in December") == "task: search result | query: hills in December"
+
+
+# ---- provider fallback (no network: building a model doesn't call the API) ----
+
+@pytest.fixture
+def fake_keys(monkeypatch):
+    for name in ("GOOGLE_API_KEY", "GROQ_API_KEY", "GEMINI_FLASH_MODEL"):
+        monkeypatch.setenv(name, "test-value")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-120b")
+
+
+def fail(error: Exception):
+    def raise_it(prompt):
+        raise error
+    return RunnableLambda(raise_it)
+
+
+def test_gemini_first_then_groq(fake_keys, monkeypatch):
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    models = get_models("flash")
+    assert list(models) == ["gemini", "groq"]
+    assert models["gemini"].max_retries == 2
+
+
+def test_llm_provider_groq_skips_gemini(fake_keys, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    assert list(get_models("flash")) == ["groq"]
+
+
+def test_unknown_provider_rejected(fake_keys, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER"):
+        get_models("flash")
+
+
+def test_rate_limit_falls_back_to_groq(monkeypatch):
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "gemini": fail(ModelRateLimitError("429")), "groq": RunnableLambda(lambda prompt: "from groq"),
+    })
+    assert get_llm("lite").invoke("hi") == "from groq"
+
+
+def test_groq_model_without_strict_mode_rejected(fake_keys, monkeypatch):
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")  # tool calling, but no strict mode
+    with pytest.raises(RuntimeError, match="GROQ_MODEL='llama-3.3-70b-versatile'"):
+        get_models("flash")
+
+
+def test_groq_structured_output_uses_strict_json_schema(fake_keys):
+    groq_model = get_models("flash")["groq"]
+    request_format = structured("groq", groq_model, TripRequest).first.kwargs["response_format"]
+    assert request_format["type"] == "json_schema"
+    assert request_format["json_schema"]["strict"] is True
+
+
+def test_structured_output_falls_back_to_groq(monkeypatch):
+    def rate_limited(prompt):
+        raise ModelRateLimitError("429")
+
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "gemini": FakeLLM(structured=rate_limited),
+        "groq": FakeLLM(structured=lambda prompt: TripRequest(destination="Goa")),
+    })
+    assert get_structured("lite", TripRequest).invoke("hi") == TripRequest(destination="Goa")
+
+
+@pytest.mark.parametrize("error, retry", [
+    (OutputParserException("not JSON"), True),
+    (groq_bad_request("tool_use_failed"), True),
+    (groq_bad_request("json_validate_failed"), True),
+    (groq_bad_request("model_not_found"), False),  # our setup is wrong: retrying won't help
+    (ValueError("bug"), False),
+])
+def test_is_bad_generation(error, retry):
+    assert is_bad_generation(error) is retry
+
+
+def test_other_errors_do_not_fall_back(monkeypatch):
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "gemini": fail(ValueError("bad request")), "groq": RunnableLambda(lambda prompt: "from groq"),
+    })
+    with pytest.raises(ValueError):
+        get_llm("lite").invoke("hi")

@@ -90,7 +90,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 1 | Architecture | Graph backbone + 2 tool-using agents + code critic | Single agent; fully autonomous multi-agent | Predictable flow and capped retries, ~6–9 LLM calls per trip, still real agent behaviour |
 | 2 | Routing | Code router (if/else on trip state) | LLM supervisor | Routing is deterministic once intake extracts fields; supervisor = extra call + failure point. Future scope |
 | 3 | Framework | LangGraph | CrewAI, Google ADK, no framework | Maps 1:1 to the graph; loops, state, Postgres checkpointer built in |
-| 4 | LLMs | Gemini Flash (agents), Flash-Lite (intake), Groq fallback | One model only | Best free tool-calling; per-task model choice stretches quota; fallback survives 429s |
+| 4 | LLMs | Gemini Flash (agents), Flash-Lite (intake), Groq `openai/gpt-oss-120b` fallback | One model only | Best free tool-calling; per-task model choice stretches quota; fallback survives 429s. Fallback triggers: rate limit, connection error, timeout (LangChain's standard `Model*Error` types); other errors surface. Gemini gets 2 attempts first. Intake and Clarify fall back per call (`with_fallbacks`); Discovery restarts the whole run on Groq, so Groq never sees Gemini's content blocks or thought signatures. Groq model: production, strict structured outputs, tool calling (no parallel calls; the loop doesn't need them). Structured output is built per provider (`get_structured`): Gemini uses its default method, Groq uses strict `json_schema` (its default forced tool call failed with `tool_use_failed`). Groq `tool_use_failed` / `json_validate_failed` count as a bad generation and get one retry, like an unparseable reply. `LLM_PROVIDER=groq` skips Gemini to save quota. Provider per call is in LangSmith metadata (`ls_provider`); eval results will record it too |
 | 5 | Embeddings | Gemini embeddings | Local sentence-transformers | ~30 docs embedded once; local model too heavy for free server RAM |
 | 6 | Travel data | Static routes and fares + price estimates, labeled by source | Live APIs | No reliable free Indian rail API; Amadeus self-service closed July 2026; no booking needed |
 | 7 | Database | PostgreSQL + pgvector on Neon | MongoDB Atlas, SQLite | One store for trips, checkpoints and vectors; Neon wakes automatically |
@@ -249,6 +249,7 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 - [ ] LangGraph skeleton: Intake → Router → Clarify / Discovery / Planner → Critic
 - [ ] Intake (Flash-Lite) and Discovery agent working in the terminal
 - [ ] LangSmith tracing on; draft resume bullets
+- [ ] Groq fallback (brought forward from Day 2): Intake, Clarify, Discovery
 
 **Day 2 — Planning and self-correction**
 
@@ -256,7 +257,7 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 - [ ] Train and flight data files + provider interface with fallback
 - [ ] Planner agent with tools (transport search, budget calculator)
 - [ ] Critic: code checks + one LLM review; retry loop capped at 2
-- [ ] Group needs handled; Groq fallback tested; Postgres checkpointer
+- [ ] Group needs handled; Postgres checkpointer
 
 **Day 3 — API, UI, deploy**
 

@@ -1,10 +1,12 @@
 from datetime import date
 
+import groq
 import pytest
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
 from pydantic import ValidationError
 
+from tests.conftest import groq_bad_request
 from yatra.graph.nodes import intake as intake_module
 from yatra.graph.nodes.intake import build_prompt, intake
 from yatra.models import Member, TripRequest
@@ -63,6 +65,28 @@ def test_intake_retries_once_then_keeps_previous_request(fake_llm):
     result = intake({"messages": [HumanMessage("hmm")], "request": previous})
     assert result == {"request": previous}
     assert len(calls) == 2  # first try + one retry
+
+
+def test_intake_retries_groq_tool_use_failed(fake_llm):
+    replies = iter([groq_bad_request("tool_use_failed"), TripRequest(destination="Goa")])
+
+    def flaky(prompt):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    fake_llm(intake_module, structured=flaky)
+    assert intake({"messages": [HumanMessage("Goa")]}) == {"request": TripRequest(destination="Goa")}
+
+
+def test_intake_surfaces_other_bad_requests(fake_llm):
+    def bad_request(prompt):
+        raise groq_bad_request("invalid_api_key_format")
+
+    fake_llm(intake_module, structured=bad_request)
+    with pytest.raises(groq.BadRequestError):  # a real setup bug: don't hide it behind "keep previous"
+        intake({"messages": [HumanMessage("Goa")]})
 
 
 def test_intake_keeps_previous_when_llm_returns_nothing(fake_llm):

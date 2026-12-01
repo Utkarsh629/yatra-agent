@@ -4,7 +4,18 @@ import os
 from functools import cache
 from typing import Literal
 
+import groq
+from langchain_core.exceptions import (
+    ModelConnectionError, ModelRateLimitError, ModelTimeoutError, OutputParserException,
+)
+from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_groq import ChatGroq
+# Private, but it is the exact list langchain-groq checks: using it keeps our check in step with the
+# installed version. If an upgrade renames it, this import fails loudly at startup.
+from langchain_groq.chat_models import _STRICT_STRUCTURED_OUTPUT_MODELS as GROQ_STRICT_MODELS
+from pydantic import BaseModel
 
 from yatra.config import require
 from yatra.llm_cache import SQLiteChatCache
@@ -13,6 +24,14 @@ EMBED_DIM = 768  # must match vector(768) in sql/schema.sql
 CACHE_PATH = ".llm_cache.db"  # gitignored
 
 MODEL_SETTINGS = {"flash": "GEMINI_FLASH_MODEL", "lite": "GEMINI_LITE_MODEL"}
+PROVIDERS = ("gemini", "groq")
+
+# Errors that mean "this provider is unavailable right now": try the next one. Anything else
+# (bad key, bad request) is a bug in our setup and should surface, not be hidden by a fallback.
+FALLBACK_ERRORS = (ModelRateLimitError, ModelConnectionError, ModelTimeoutError)
+# Total attempts on Gemini before falling back. Once the daily quota is gone every retry is another
+# 429, so retrying long only delays the switch to Groq.
+GEMINI_RETRIES = 2
 
 
 @cache  # one shared cache object per process (functools.cache = memoize this function)
@@ -20,13 +39,66 @@ def _response_cache() -> SQLiteChatCache:
     return SQLiteChatCache(CACHE_PATH)
 
 
-def get_llm(kind: Literal["flash", "lite"]) -> ChatGoogleGenerativeAI:
-    """Flash for the agents, Flash-Lite for simple single calls (intake, clarify)."""
+def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
+    """The models to try, in order, keyed by provider name (dicts keep insertion order).
+    Flash for the agents, Flash-Lite for simple single calls. Groq has one model for both kinds.
+    LLM_PROVIDER=groq skips Gemini entirely, e.g. to run integration tests without its quota."""
+    provider = os.getenv("LLM_PROVIDER", "gemini")
+    if provider not in PROVIDERS:
+        raise RuntimeError(f"LLM_PROVIDER must be one of {PROVIDERS}, got {provider!r}.")
     use_cache = os.getenv("LLM_CACHE", "false").lower() == "true"  # dev/evals only
-    return ChatGoogleGenerativeAI(
-        model=require(MODEL_SETTINGS[kind]),
-        cache=_response_cache() if use_cache else None,
+    response_cache = _response_cache() if use_cache else None
+
+    # ls_provider ("google_genai" / "groq") lands in each call's LangSmith metadata automatically.
+    groq_model = require("GROQ_MODEL")
+    if groq_model not in GROQ_STRICT_MODELS:  # langchain-groq would silently drop strict mode
+        raise RuntimeError(
+            f"GROQ_MODEL={groq_model!r} has no strict structured output in langchain-groq. "
+            f"Use one of: {', '.join(sorted(GROQ_STRICT_MODELS))}."
+        )
+    groq = ChatGroq(model=groq_model, api_key=require("GROQ_API_KEY"), cache=response_cache)
+    if provider == "groq":
+        return {"groq": groq}
+    gemini = ChatGoogleGenerativeAI(
+        model=require(MODEL_SETTINGS[kind]), max_retries=GEMINI_RETRIES, cache=response_cache,
     )
+    return {"gemini": gemini, "groq": groq}
+
+
+def get_llm(kind: Literal["flash", "lite"]) -> Runnable:
+    """A model whose every call falls back from Gemini to Groq (per-call fallback).
+    For single-call nodes (Intake, Clarify). .bind_tools() and .with_structured_output() still work:
+    the fallback wrapper applies them to every model in the chain."""
+    primary, *fallbacks = get_models(kind).values()  # unpacking: first item, then a list of the rest
+    return primary.with_fallbacks(fallbacks, exceptions_to_handle=FALLBACK_ERRORS)
+
+
+def structured(provider: str, model: BaseChatModel, schema: type[BaseModel]) -> Runnable:
+    """Structured output, done the way each provider handles best.
+    Groq's default (a forced tool call) sometimes answers in plain JSON instead and fails with
+    tool_use_failed; strict json_schema uses constrained decoding, so the reply always fits the schema."""
+    if provider == "groq":
+        return model.with_structured_output(schema, method="json_schema", strict=True)
+    return model.with_structured_output(schema)
+
+
+def get_structured(kind: Literal["flash", "lite"], schema: type[BaseModel]) -> Runnable:
+    """Per-call fallback for structured output: each provider gets its own method, then the
+    two structured runnables are chained (a single with_fallbacks would force one method on both)."""
+    primary, *fallbacks = [structured(provider, model, schema) for provider, model in get_models(kind).items()]
+    return primary.with_fallbacks(fallbacks, exceptions_to_handle=FALLBACK_ERRORS)
+
+
+# Groq 400 codes for a malformed generation (not a malformed request), so a retry can succeed.
+BAD_GENERATION_CODES = ("tool_use_failed", "json_validate_failed")
+
+
+def is_bad_generation(error: BaseException) -> bool:
+    """True if the model produced an unusable reply: worth retrying, unlike a real bad request."""
+    if isinstance(error, OutputParserException):
+        return True
+    # The SDK has no error-code attribute; the code is in the message (the response body as text).
+    return isinstance(error, groq.BadRequestError) and any(code in str(error) for code in BAD_GENERATION_CODES)
 
 
 def get_embeddings() -> GoogleGenerativeAIEmbeddings:

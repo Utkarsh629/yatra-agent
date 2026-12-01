@@ -9,6 +9,7 @@ dependencies = [
     "psycopg[binary]",
     "pgvector",
     "python-dotenv",
+    "langchain-groq>=1.2.1",
 ]
 
 [dependency-groups]
@@ -24,5 +25,5 @@ module-name = "yatra"
 module-root = ""  # flat layout: yatra/ sits at the repo root, not under src/
 
 [tool.pytest.ini_options]
-markers = ["integration: needs network (Neon, Gemini); run with: pytest -m integration"]
+markers = ["integration: needs network (Neon, Gemini, Groq); run with: pytest -m integration"]
 addopts = "-m 'not integration'"

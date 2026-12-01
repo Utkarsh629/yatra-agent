@@ -13,7 +13,7 @@ PLAN_READY = {"destination": "Goa", "group_size": 4, "budget_total_inr": 30_000,
 # ---- unit tests: routing rules (no network) ----
 
 def test_hill_station_in_december_goes_to_discover_without_days():
-    # "Hill station in December, ₹60k for 4": days default to 4 in search, so don't ask.
+    # "Hill station in December, ₹60k for 4 people": days default to 4 in search, so don't ask.
     request = TripRequest(trip_type="hill", month=12, budget_total_inr=60_000, group_size=4)
     assert missing_details(request, asked=[]) == []
     assert decide_route(request, asked=[]) == "discover"
@@ -63,6 +63,6 @@ def test_each_detail_is_asked_only_once():
 @pytest.mark.integration
 def test_hill_station_in_december_routes_to_discover_end_to_end():
     graph = build_graph()  # no checkpointer: one turn only
-    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4")]})
+    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4 people")]})
     assert state["route"] == "discover", state["request"]
     assert state["request"].month == 12
