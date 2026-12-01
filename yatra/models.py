@@ -68,6 +68,9 @@ class TripRequest(BaseModel):
     budget_total_inr: int | None = Field(default=None, gt=0, description="Budget for the whole group")
     budget_per_person_inr: int | None = Field(default=None, gt=0, description='Budget "per head" / "per person"')
     trip_type: DestinationType | None = None
+    vibe: str | None = Field(
+        default=None, description='What kind of trip they want, in their words, e.g. "peaceful, snow, not crowded"'
+    )
     pace: Literal["relaxed", "moderate", "packed"] | None = None
     transport: Literal["train", "flight", "any"] | None = None
 

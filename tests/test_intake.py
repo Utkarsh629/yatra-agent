@@ -3,7 +3,6 @@ from datetime import date
 import pytest
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
-from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
 from yatra.graph.nodes import intake as intake_module
@@ -39,19 +38,6 @@ def test_invalid_request_rejected(bad):
 
 # ---- unit tests: the node, with a fake LLM (no network) ----
 
-class FakeLLM:
-    """Stands in for ChatGoogleGenerativeAI: with_structured_output returns `reply_fn` as a Runnable."""
-    def __init__(self, reply_fn):
-        self.reply_fn = reply_fn
-
-    def with_structured_output(self, schema):
-        return RunnableLambda(self.reply_fn)
-
-
-def use_fake_llm(monkeypatch, reply_fn):
-    monkeypatch.setattr(intake_module, "get_llm", lambda kind: FakeLLM(reply_fn))
-
-
 def test_prompt_carries_previous_request_and_today():
     prompt = build_prompt(TripRequest(destination="Goa"), [HumanMessage("make it 5 days")], date(2026, 12, 1))
     assert '"destination":"Goa"' in prompt[0].content
@@ -59,28 +45,28 @@ def test_prompt_carries_previous_request_and_today():
     assert prompt[1].content == "make it 5 days"
 
 
-def test_intake_returns_llm_request(monkeypatch):
-    use_fake_llm(monkeypatch, lambda prompt: TripRequest(destination="Goa", days=4))
+def test_intake_returns_llm_request(fake_llm):
+    fake_llm(intake_module, structured=lambda prompt: TripRequest(destination="Goa", days=4))
     result = intake({"messages": [HumanMessage("Goa 4 din")]})
     assert result == {"request": TripRequest(destination="Goa", days=4)}
 
 
-def test_intake_retries_once_then_keeps_previous_request(monkeypatch):
+def test_intake_retries_once_then_keeps_previous_request(fake_llm):
     calls = []
 
     def always_broken(prompt):
         calls.append(prompt)
         raise OutputParserException("not JSON")
 
-    use_fake_llm(monkeypatch, always_broken)
+    fake_llm(intake_module, structured=always_broken)
     previous = TripRequest(destination="Goa")
     result = intake({"messages": [HumanMessage("hmm")], "request": previous})
     assert result == {"request": previous}
     assert len(calls) == 2  # first try + one retry
 
 
-def test_intake_keeps_previous_when_llm_returns_nothing(monkeypatch):
-    use_fake_llm(monkeypatch, lambda prompt: None)
+def test_intake_keeps_previous_when_llm_returns_nothing(fake_llm):
+    fake_llm(intake_module, structured=lambda prompt: None)
     previous = TripRequest(days=3)
     assert intake({"messages": [HumanMessage("ok")], "request": previous}) == {"request": previous}
 

@@ -30,7 +30,7 @@ Yatra Agent is a multi-agent travel planner for Indian families and groups: it h
 | ID | Requirement | Priority |
 | --- | --- | --- |
 | F1 | Extract trip details from free text, including Hinglish ("Goa jaana hai 4 din, budget 30k") | Must |
-| F2 | Ask one clarifying question when days, budget or group size is missing | Must |
+| F2 | Ask one clarifying question per turn when a detail the next step needs is missing. Discovery needs group size, budget, and trip type or vibe (month optional; days default to 4, labeled). Planning also needs days and origin. Each detail is asked at most once; if still unanswered, continue with a labeled assumption | Must |
 | F3 | Discovery: suggest 3–4 destinations matching type, month, budget and origin, with reasons | Must |
 | F4 | Hand off from a chosen destination straight into planning in the same chat | Must |
 | F5 | Capture group members and their needs (age group, diet, mobility) | Must |
@@ -75,8 +75,8 @@ flowchart TD
 | Node | Type | Model | Job |
 | --- | --- | --- | --- |
 | Intake | Single LLM call | Flash-Lite | Turn the message into a `TripRequest` (structured output) |
-| Router | Plain code | — | Missing details → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
-| Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question |
+| Router | Plain code | — | Required details depend on the route (see F2). Missing and not yet asked → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
+| Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
 | Discovery | Agent (tool loop) | Flash | Tools: search destinations (SQL filters + pgvector), season check. Returns 3–4 ranked options |
 | Planner | Agent (tool loop) | Flash | Tools: search trains, search flights, cost calculator. Returns an `Itinerary` |
 | Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage; LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
@@ -171,8 +171,9 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | Field | Holds |
 | --- | --- |
 | messages | Chat history |
-| request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget (total or per person, see decision 13), trip type, pace, transport preference. Intake returns the full updated request each turn, so the user can change or clear a field |
+| request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget (total or per person, see decision 13), trip type, vibe (what they want in their own words), pace, transport preference. Intake returns the full updated request each turn, so the user can change or clear a field |
 | route | Next step: clarify / discover / plan |
+| asked | Details Clarify has already asked about; each is asked at most once so an unanswerable question can't loop |
 | candidates | Discovery shortlist |
 | itinerary | `Itinerary`: transport to and back, days → activities, stay estimate, assumptions |
 | critique | Problems found by the critic |
