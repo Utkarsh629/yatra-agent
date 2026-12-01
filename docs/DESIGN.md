@@ -99,6 +99,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 10 | Auth | Access code + name, daily limit, sample trip | Real login (Clerk, JWT) | Same protection for 5 users at a fraction of the work. Future scope |
 | 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
+| 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
 
 ## Data design
 
@@ -170,7 +171,7 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | Field | Holds |
 | --- | --- |
 | messages | Chat history |
-| request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget, trip type, pace, transport preference |
+| request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget (total or per person, see decision 13), trip type, pace, transport preference. Intake returns the full updated request each turn, so the user can change or clear a field |
 | route | Next step: clarify / discover / plan |
 | candidates | Discovery shortlist |
 | itinerary | `Itinerary`: transport to and back, days → activities, stay estimate, assumptions |

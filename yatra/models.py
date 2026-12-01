@@ -1,6 +1,7 @@
 """Pydantic models: the typed shapes data must have (like Java records with validation)."""
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -42,3 +43,40 @@ def read_destinations(path: Path = DESTINATIONS_FILE) -> list[Destination]:
     """Load and validate every entry in the dataset; raises on the first bad entry."""
     data = json.loads(path.read_text(encoding="utf-8"))
     return [Destination.model_validate(entry) for entry in data["destinations"]]
+
+
+class Member(BaseModel):
+    """One person in the group and the needs the plan must respect."""
+    label: str = Field(description='Who this is, in the user\'s words, e.g. "Dad", "kid", "friend 1"')
+    age_group: Literal["child", "adult", "senior"] = "adult"
+    diet: Literal["veg", "non-veg", "jain", "any"] = "any"
+    mobility: Literal["normal", "limited"] = Field(
+        default="normal", description='"limited" if they can\'t walk much or climb stairs'
+    )
+
+
+class TripRequest(BaseModel):
+    """What Intake extracts from the chat. Every field is optional: the user may not have said it yet."""
+    origin: str | None = Field(default=None, description="City the group starts from")
+    destination: str | None = Field(default=None, description="Place they want to go; null if undecided")
+    month: Month | None = Field(default=None, description="Travel month, 1-12")
+    start_date: date | None = None
+    days: int | None = Field(default=None, ge=1, le=30)
+    group_size: int | None = Field(default=None, ge=1, le=20)
+    members: list[Member] = Field(default=[], description="Only people the user described")
+    # The LLM copies whichever budget the user stated; total_budget() does the maths in code.
+    budget_total_inr: int | None = Field(default=None, gt=0, description="Budget for the whole group")
+    budget_per_person_inr: int | None = Field(default=None, gt=0, description='Budget "per head" / "per person"')
+    trip_type: DestinationType | None = None
+    pace: Literal["relaxed", "moderate", "packed"] | None = None
+    transport: Literal["train", "flight", "any"] | None = None
+
+    def total_budget(self) -> int | None:
+        """Group total in INR, or None if no budget (or no way to know the group size)."""
+        if self.budget_total_inr is not None:
+            return self.budget_total_inr
+        # `or` returns its first truthy operand: group_size if set, else the member count (0 = unknown)
+        people = self.group_size or len(self.members)
+        if self.budget_per_person_inr is None or people == 0:
+            return None
+        return self.budget_per_person_inr * people

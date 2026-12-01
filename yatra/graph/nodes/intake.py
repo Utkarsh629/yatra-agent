@@ -1,0 +1,61 @@
+"""Intake node: one LLM call turns the chat so far into an updated TripRequest."""
+
+import logging
+from datetime import date
+
+from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import AnyMessage, SystemMessage
+
+from yatra.graph.state import TripState
+from yatra.llm import get_llm
+from yatra.models import TripRequest
+
+logger = logging.getLogger(__name__)
+
+INTAKE_MODEL = "lite"  # DESIGN: Flash-Lite; switch to "flash" only if extraction quality fails
+MAX_ATTEMPTS = 2  # first try + one retry on unparseable output
+
+INSTRUCTIONS = """You extract trip details for an Indian travel planner.
+Messages may be in English, Hindi or Hinglish ("Goa jaana hai 4 din" = wants to go to Goa for 4 days).
+Today is {today}.
+
+The details known so far are below as JSON. Return the FULL updated request:
+- keep earlier values unless the user changes or removes them;
+- set a field to null if the user takes it back (e.g. "no budget limit");
+- never guess: leave a field null if the user hasn't said it.
+
+Rules:
+- Amounts are rupees: "30k" = 30000, "1.5 lakh" = 150000.
+- A budget said "per head", "per person" or "each" goes in budget_per_person_inr; any other budget
+  goes in budget_total_inr. Never multiply or divide budgets yourself.
+- Month is a number 1-12. Resolve "next month" or a date using today's date.
+- Add a member only for a person the user describes (e.g. "Dad can't walk much" = senior with
+  limited mobility). Set group_size only if the number of people is clear.
+
+Known so far:
+{previous}"""
+
+
+def build_prompt(previous: TripRequest, messages: list[AnyMessage], today: date) -> list[AnyMessage]:
+    system = INSTRUCTIONS.format(today=today.isoformat(), previous=previous.model_dump_json())
+    return [SystemMessage(system), *messages]  # *messages unpacks the list into this one
+
+
+def intake(state: TripState) -> dict:
+    """LangGraph node: returns only the keys it changes ({"request": ...})."""
+    previous = state.get("request") or TripRequest()
+    # No wait between retries: a malformed reply isn't a rate limit, so backing off doesn't help.
+    extractor = get_llm(INTAKE_MODEL).with_structured_output(TripRequest).with_retry(
+        retry_if_exception_type=(OutputParserException,),
+        stop_after_attempt=MAX_ATTEMPTS,
+        wait_exponential_jitter=False,
+    )
+    try:
+        request = extractor.invoke(build_prompt(previous, state["messages"], date.today()))
+    except OutputParserException:
+        # Keep what we knew rather than crash the chat; the Router will ask for anything missing.
+        logger.warning("Intake output unparseable after %d attempts; keeping previous request", MAX_ATTEMPTS)
+        return {"request": previous}
+    if request is None:
+        return {"request": previous}
+    return {"request": request}

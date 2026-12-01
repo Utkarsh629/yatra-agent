@@ -1,0 +1,15 @@
+"""TripState: the one shared dict every graph node reads and writes. Fields are added as nodes land."""
+
+from typing import Annotated, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
+from yatra.models import TripRequest
+
+
+# TypedDict = a dict with declared keys and value types (LangGraph's usual state shape).
+class TripState(TypedDict, total=False):  # total=False: keys may be absent, read with .get()
+    # add_messages is a reducer: a node returns only new messages and LangGraph appends them.
+    messages: Annotated[list[AnyMessage], add_messages]
+    request: TripRequest  # no reducer: a node's value replaces the old one
