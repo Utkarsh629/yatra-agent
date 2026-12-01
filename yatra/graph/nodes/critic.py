@@ -21,7 +21,8 @@ REVIEW_MODEL = "lite"  # DESIGN: the review is a judgement call on a finished pl
 REVIEW_INSTRUCTIONS = """You check a family trip plan for India for clear mistakes only.
 Report a finding only if it is clearly wrong, in one of these ways:
 - wrong for the season or weather of the travel month (see best and avoid months);
-- unsuitable for a listed member (e.g. a steep trek for someone with limited mobility);
+- unsuitable for a listed member (e.g. a steep trek for someone with limited mobility, or a seafood or
+  meat food tour that includes a veg or jain member);
 - a place that is not in or near {destination};
 - travel within a day that cannot work in the time given.
 Don't comment on cost, transport choice, taste or style. Each finding names the day number and copies

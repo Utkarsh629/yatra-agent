@@ -48,6 +48,7 @@ RULES = """- Day 1 is the arrival day and day {days} is the departure day; both 
 - Times are 24-hour HH:MM, and activities on one day never overlap.
 - If members are listed, every day has something for each of them: put their labels in "suits".
   Members with limited mobility need easy activities (little walking, no steep steps).
+- If any member is veg or jain, say in notes where they can eat, and plan no food activity they can't join.
 - Use the destination notes; suggest only real places in or near {destination}.
 - Choose transport by copying an option id from the search results, for going and for coming back
   (the same id is fine). Use only option ids that appear in the tool results. Prefer options that

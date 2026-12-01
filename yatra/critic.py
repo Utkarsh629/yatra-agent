@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from yatra.itinerary import (
-    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, leg_cost, trip_cost,
+    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, trip_cost,
 )
 from yatra.models import Destination, TripRequest
 from yatra.tools.destinations import DEFAULT_DAYS
@@ -143,6 +143,44 @@ def check_last_day(itinerary: Itinerary) -> list[Problem]:
     ]
 
 
+def includes(activity: Activity, label: str) -> bool:
+    """Empty suits = everyone (the Activity contract); labels match case-insensitively."""
+    return not activity.suits or label.lower() in {s.strip().lower() for s in activity.suits}
+
+
+def check_coverage(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
+    labels = [m.label for m in request.members]
+    problems = []
+    for day in itinerary.days:
+        if not day.activities:
+            continue  # a legitimately empty day (late arrival); the arrival/last-day checks own those
+        for label in labels:
+            if not any(includes(a, label) for a in day.activities):
+                problems.append(fail("coverage", (
+                    f"Day {day.day} has nothing for {label}. Put their label in an activity's suits; "
+                    f"use these labels exactly: {', '.join(labels)}."
+                )))
+    return problems
+
+
+def check_mobility(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
+    # Effort is the LLM's own label: "hard" breaks our rule (fail), "moderate" is a judgement call (warn).
+    limited = [m.label for m in request.members if m.mobility == "limited"]
+    problems = []
+    for day in itinerary.days:
+        for a in day.activities:
+            if a.effort == "easy":
+                continue
+            for label in limited:
+                if includes(a, label):
+                    severity = fail if a.effort == "hard" else warn
+                    problems.append(severity("mobility", (
+                        f"Day {day.day}: '{a.title}' is {a.effort} effort and includes {label}, who has limited "
+                        f"mobility. Make it easy, or leave {label} out of its suits and give them an easy activity."
+                    )))
+    return problems
+
+
 def journey_end(leg: TransportOption) -> tuple[int, float]:
     """(days after departure, arrival time in minutes after midnight). Uses an assumed departure hour."""
     depart_hour = SLOT_DEPARTURE_HOUR.get(leg.slot, NO_SLOT_DEPARTURE_HOUR)
@@ -196,4 +234,6 @@ def check_itinerary(
         *check_pace(itinerary, request),
         *check_last_day(itinerary),
         *check_arrival_day(itinerary, request),
+        *check_coverage(itinerary, request),
+        *check_mobility(itinerary, request),
     ]

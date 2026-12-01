@@ -1,9 +1,9 @@
 import pytest
 
-from yatra.critic import check_arrival_day, check_budget, check_days, check_itinerary, check_last_day, \
-    check_overlaps, check_pace, check_transport, journey_end
+from yatra.critic import check_arrival_day, check_budget, check_coverage, check_days, check_itinerary, \
+    check_last_day, check_mobility, check_overlaps, check_pace, check_transport, journey_end
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
-from yatra.models import Destination, TripRequest
+from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import LastMile, TransportOption
 
 # Made-up data (not data/), so spot-check edits can't break these tests.
@@ -162,3 +162,51 @@ def test_day_one_after_overnight_should_be_lighter():
         act("10:30", "11:30"), act("12:00", "13:00"), act("14:00", "15:00"), act("15:30", "16:30"),
     ])  # 4 = the moderate limit; after a night train, 3 is the lighter target
     assert checks(check_arrival_day(itinerary(days=days), TripRequest(days=3))) == [("warn", "arrival_day")]
+
+
+# ---- group needs: every member served each day; limited mobility gets easy activities ----
+
+FAMILY = TripRequest(days=2, members=[Member(label="Dad", mobility="limited"), Member(label="Aarav", age_group="child")])
+
+
+def day(n: int, *activities: Activity) -> DayPlan:
+    return DayPlan(day=n, title=f"Day {n}", activities=list(activities))
+
+
+def task(title: str, effort: str = "easy", suits: list[str] | None = None) -> Activity:
+    return Activity(start="11:00", end="13:00", title=title, effort=effort, suits=suits or [])
+
+
+def test_member_with_nothing_on_a_day_fails_and_lists_labels():
+    days = [day(1, task("Mall Road")), day(2, task("Zoo", suits=["Aarav"]))]
+    problems = check_coverage(itinerary(days=days, request=FAMILY), FAMILY)
+    assert checks(problems) == [("fail", "coverage")]
+    assert "Day 2 has nothing for Dad" in problems[0].message and "Dad, Aarav" in problems[0].message
+
+
+def test_empty_suits_covers_everyone_and_labels_ignore_case():
+    days = [day(1, task("Mall Road")), day(2, task("Garden", suits=["dad "]), task("Zoo", suits=["AARAV"]))]
+    assert check_coverage(itinerary(days=days, request=FAMILY), FAMILY) == []
+
+
+def test_empty_arrival_day_passes_coverage():
+    days = [day(1), day(2, task("Mall Road"))]  # late arrival: nothing planned on day 1
+    assert check_coverage(itinerary(days=days, request=FAMILY), FAMILY) == []
+
+
+def test_no_members_means_no_group_checks():
+    request = TripRequest(days=1, group_size=4)
+    plan = itinerary(days=[day(1, task("Trek", effort="hard", suits=["someone"]))], request=request)
+    assert check_coverage(plan, request) == [] and check_mobility(plan, request) == []
+
+
+@pytest.mark.parametrize("effort, suits, expected", [
+    ("hard", ["Dad"], [("fail", "mobility")]),
+    ("hard", [], [("fail", "mobility")]),  # empty suits = everyone, Dad included
+    ("hard", ["Aarav"], []),  # Dad is left out of it
+    ("moderate", ["Dad"], [("warn", "mobility")]),  # effort is the LLM's own label: only warn
+    ("easy", [], []),
+])
+def test_mobility(effort, suits, expected):
+    plan = itinerary(days=[day(1, task("Trek", effort=effort, suits=suits))], request=FAMILY)
+    assert checks(check_mobility(plan, FAMILY)) == expected

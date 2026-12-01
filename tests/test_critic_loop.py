@@ -263,3 +263,24 @@ def test_real_fix_loop_switches_an_over_budget_3a_draft_to_sl(monkeypatch):
     assert fixed.outbound is not None and fixed.outbound.travel_class == "SL"
     assert fixed.return_trip is not None and fixed.return_trip.travel_class == "SL"
     assert [p for p in state["critique"] if p.severity == "fail"] == []  # the second pass, incl. the review
+
+
+@pytest.mark.integration
+def test_family_needs_end_to_end(monkeypatch):
+    """Run: LLM_PROVIDER=groq uv run pytest -m integration tests/test_critic_loop.py -s -k family_needs
+    Real Intake, Planner, Critic (code checks + review) and fix loop. The budget is generous so only
+    group needs are under test: the kept plan has no coverage or mobility fail, and notes cover veg food."""
+    monkeypatch.setenv("LLM_CACHE", "false")
+    message = ("Delhi se Shimla, 5 din, train se, total budget 1,50,000. Me, my wife, our 8 year old son "
+               "and Dad who can't walk much. All veg.")
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    state = graph.invoke({"messages": [HumanMessage(message)]}, {"configurable": {"thread_id": "family-needs"}})
+    print(state["messages"][-1].content)
+    print(f"attempts: {state.get('attempts')}, open problems: {[p.message for p in state.get('best_critique', [])]}")
+
+    assert any(m.mobility == "limited" for m in state["request"].members), "Intake should mark Dad"
+    best = state["best_itinerary"]
+    assert best is not None
+    group_fails = [p for p in state["best_critique"] if p.severity == "fail" and p.check in ("coverage", "mobility")]
+    assert group_fails == []
+    assert "veg" in (best.notes or "").lower(), "notes should say where the veg members can eat"
