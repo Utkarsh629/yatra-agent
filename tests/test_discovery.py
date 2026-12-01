@@ -8,12 +8,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
 from yatra.graph.nodes import discovery as discovery_module
 from yatra.graph.nodes.discovery import (
-    DiscoveryResult, Pick, discovery, format_reply, keep_valid_picks, search_results, trip_facts,
+    DiscoveryResult, Pick, discovery, format_reply, group_rule, keep_valid_picks, search_results, strip_money,
+    trip_facts,
 )
 from yatra.models import Member, TripRequest
 from yatra.tools import destinations as destinations_module
 from tests.conftest import FakeLLM
-from yatra.tools.destinations import Candidate, SearchResult, search_destinations_tool
+from yatra.tools.destinations import Candidate, SearchResult, make_search_tool
 
 
 def candidate(name: str, cost: int = 20_000, avoid_months: list[int] | None = None) -> Candidate:
@@ -88,14 +89,60 @@ def test_format_reply_when_nothing_fits():
 
 
 def test_tool_gives_model_json_and_code_the_object(monkeypatch):
-    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
-    message = search_destinations_tool.invoke(
-        {"name": "search_destinations", "args": {"query": "hills", "group_size": 4}, "id": "1", "type": "tool_call"}
-    )
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda *args: SEARCH)
+    call = {"name": "search_destinations", "args": {"query": "hills", "group_size": 4}, "id": "1", "type": "tool_call"}
+    message = make_search_tool(TripRequest()).invoke(call)
     assert message.artifact is SEARCH
     content = json.loads(message.content)
     assert [c["name"] for c in content["candidates"]] == ["Ooty", "Munnar", "Shimla"]
     assert "unsure" not in content["candidates"][0]
+    assert "family_notes" not in content["candidates"][0]  # no members described: hidden
+
+    with_members = make_search_tool(TripRequest(members=[Member(label="Dad", age_group="senior")])).invoke(call)
+    assert "family_notes" in json.loads(with_members.content)["candidates"][0]
+
+
+def test_tool_passes_origin_and_transport_from_the_request_not_the_llm(monkeypatch):
+    seen = []
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda *args: seen.append(args[1:]) or SEARCH)
+    call = {"name": "search_destinations", "args": {"query": "hills", "group_size": 4}, "id": "1", "type": "tool_call"}
+    make_search_tool(TripRequest(origin="Delhi", transport="train")).invoke(call)
+    assert seen == [("Delhi", "train")]
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("Cool in December. Stay costs ₹8,000 a night.", "Cool in December."),
+    ("Rs. 5,000 for two. Toy train rides.", "Toy train rides."),
+    ("Rs 5000 a day! Snow views.", "Snow views."),
+    ("About 9,000 INR per head. Quiet lakes.", "Quiet lakes."),
+    ("Short hours of driving. Hers is the best lake view.", "Short hours of driving. Hers is the best lake view."),
+    ("Only ₹4,000 per person.", ""),
+])
+def test_strip_money_drops_sentences_with_amounts(reason, expected):
+    assert strip_money(reason) == expected
+
+
+def test_keep_valid_picks_strips_money_from_reasons():
+    kept, _ = keep_valid_picks([Pick(name="Ooty", reason="Cool in December. Just ₹20k.")], [SEARCH], None, None)
+    assert kept[0][0].reason == "Cool in December."
+
+
+def test_group_rule_names_only_members_that_exist():
+    assert "don't mention any" in group_rule(TripRequest(group_size=4))
+    assert "don't mention any" in group_rule(TripRequest(members=[Member(label="friend")]))
+    seniors = group_rule(TripRequest(members=[Member(label="Dad", age_group="senior", mobility="limited")]))
+    assert "seniors" in seniors and "limited mobility" in seniors
+    assert "kids" not in seniors and "eaters" not in seniors
+    family = group_rule(TripRequest(members=[Member(label="Riya", age_group="child", diet="veg")]))
+    assert "kids" in family and "veg eaters" in family and "seniors" not in family
+
+
+def test_format_reply_shows_travel_cost_when_priced():
+    priced = OOTY.model_copy(update={"transport_total_inr": 9_000, "transport_mode": "train"})
+    reply = format_reply([(Pick(name="Ooty", reason=""), priced)], [], note=None)
+    assert "about ₹20,000 stay + ₹9,000 by train both ways = ₹29,000 for the group*" in reply
+    assert "trains/flights are extra" not in reply
+    assert "\n   \n" not in reply  # an empty reason gets no line
 
 
 def test_search_results_reads_only_tool_artifacts():
@@ -106,7 +153,7 @@ def test_search_results_reads_only_tool_artifacts():
 # ---- unit test: the node and graph, with fake LLM and fake search (no network) ----
 
 def test_discovery_node_end_to_end_with_fakes(fake_llm, monkeypatch):
-    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda *args: SEARCH)
     agent_replies = iter([  # iter(): each next() gives the following reply
         AIMessage("", tool_calls=[{"name": "search_destinations", "args": {"query": "hills", "group_size": 4},
                                    "id": "1", "type": "tool_call"}]),
@@ -124,7 +171,7 @@ def test_discovery_node_end_to_end_with_fakes(fake_llm, monkeypatch):
 
 
 def test_discovery_restarts_whole_run_on_groq_when_gemini_fails_mid_loop(monkeypatch):
-    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda *args: SEARCH)
     search_call = AIMessage("", tool_calls=[{"name": "search_destinations", "args": {"query": "hills", "group_size": 4},
                                              "id": "1", "type": "tool_call"}])
     gemini_replies = iter([search_call])
@@ -166,12 +213,14 @@ def test_hill_station_in_december_then_pick_first():
     graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
     config = {"configurable": {"thread_id": "discovery-test"}}
 
-    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4 people")]}, config)
+    state = graph.invoke({"messages": [HumanMessage("Hill station in December from Delhi, ₹60k for 4 people")]}, config)
     print(state["messages"][-1].text)  # visible with pytest -s: judge the reasons yourself
     assert state["route"] == "discover"
     candidates = state["candidates"]
     assert 3 <= len(candidates) <= 4
     assert all(c.type == "hill" and 12 not in c.avoid_months for c in candidates)
+    assert all(c.transport_total_inr is not None for c in candidates)  # origin known: travel priced in code
+    assert all(c.estimated_ground_cost_inr + c.transport_total_inr <= 60_000 for c in candidates)
 
     state = graph.invoke({"messages": [HumanMessage("pehla wala")]}, config)
     assert state["request"].destination.lower() == candidates[0].name.lower()

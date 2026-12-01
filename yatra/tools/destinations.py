@@ -2,17 +2,19 @@
 
 from typing import Any
 
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from yatra.db import connect
+from yatra.itinerary import leg_cost
 from yatra.llm import get_embeddings, query_text
-from yatra.models import Destination, DestinationType, Month
+from yatra.models import Destination, DestinationType, Month, TripRequest
+from yatra.tools.transport import Mode, resolve_origin, search_transport
 
-STAY_SHARE_OF_BUDGET = 0.7  # ~30% of the budget is kept for long-distance transport
+STAY_SHARE_OF_BUDGET = 0.7  # without train/flight prices, ~30% of the budget is kept for them
 DEFAULT_DAYS = 4
 SHORTLIST_SIZE = 8
 
@@ -30,6 +32,61 @@ class DestinationSearch(BaseModel):
 class Candidate(Destination):
     # cost_per_person_per_day_inr × group_size × days; excludes long-distance transport
     estimated_ground_cost_inr: int
+    # Cheapest train/flight from the origin, both ways, for the group. None = no origin or no data.
+    # Defaults keep checkpoints saved before these fields existed loadable.
+    transport_total_inr: int | None = None
+    transport_mode: Mode | None = None
+
+
+def fits_budget(candidate: Candidate, budget: int | None) -> bool:
+    """One budget rule for the search tool and the Discovery code check. With a transport price:
+    ground + transport must fit. Without one: ground must fit in ~70%, the rest kept for travel."""
+    if budget is None:
+        return True
+    if candidate.transport_total_inr is None:
+        return candidate.estimated_ground_cost_inr <= budget * STAY_SHARE_OF_BUDGET
+    return candidate.estimated_ground_cost_inr + candidate.transport_total_inr <= budget
+
+
+def cheapest_round_trip(
+    origin: str, transport: str | None, destination: Destination, people: int
+) -> tuple[int, Mode] | None:
+    """Cheapest option for the preferred mode(s), at its lowest listed fare plus any road leg, both
+    ways (return assumed to cost the same), for the whole group. Same mode choice as the Planner."""
+    modes: tuple[Mode, ...] = (transport,) if transport in ("train", "flight") else ("train", "flight")
+    fares = [
+        (leg_cost(option)[0], option.mode)  # leg_cost = (min, max) per person, fare + road leg
+        for mode in modes
+        for option in search_transport(mode, origin, destination).options
+    ]
+    if not fares:
+        return None
+    per_person, mode = min(fares)  # tuples compare by their first item: the lowest fare wins
+    return per_person * 2 * people, mode
+
+
+def add_transport(
+    candidates: list[Candidate], origin: str, transport: str | None, people: int, budget: int | None
+) -> tuple[list[Candidate], list[str]]:
+    """Price travel to each place in code and keep those that fit the budget with it.
+    A place with no travel data falls back to the 30% rule. Returns kept places and assumptions."""
+    city, origin_note = resolve_origin(origin)
+    notes = [origin_note] if origin_note else []
+    kept = []
+    for candidate in candidates:
+        trip = cheapest_round_trip(origin, transport, candidate, people) if city else None
+        if trip is not None:
+            total, mode = trip
+            candidate = candidate.model_copy(update={"transport_total_inr": total, "transport_mode": mode})
+        elif city and budget is not None:
+            notes.append(f"No train/flight data to {candidate.name}; kept about 30% of the budget for travel there.")
+        if fits_budget(candidate, budget):
+            kept.append(candidate)
+    if any(c.transport_total_inr is not None for c in kept):
+        notes.append(f"Trains/flights: cheapest option from {city.name}, both ways, at the lowest listed fare (estimated).")
+    elif city is None and budget is not None:
+        notes.append("Kept about 30% of the budget for trains/flights.")
+    return kept, notes
 
 
 class SearchResult(BaseModel):
@@ -37,8 +94,10 @@ class SearchResult(BaseModel):
     assumptions: list[str]  # shown to the user so every estimate is labeled
 
 
-def build_filters(search: DestinationSearch) -> tuple[dict, list[str]]:
-    """Turn a search into SQL parameters plus the assumptions behind them. Pure, no I/O."""
+def build_filters(search: DestinationSearch, priced_travel: bool = False) -> tuple[dict, list[str]]:
+    """Turn a search into SQL parameters plus the assumptions behind them. Pure, no I/O.
+    priced_travel: the origin is known, so travel is priced per place afterwards (add_transport)
+    and SQL only drops places whose ground cost alone is over the budget."""
     assumptions = []
     days = search.days
     if days is None:
@@ -48,6 +107,8 @@ def build_filters(search: DestinationSearch) -> tuple[dict, list[str]]:
     max_ground_cost = None
     if search.budget_total_inr is None:
         assumptions.append("No budget filter applied.")
+    elif priced_travel:
+        max_ground_cost = search.budget_total_inr
     else:
         max_ground_cost = int(search.budget_total_inr * STAY_SHARE_OF_BUDGET)
         assumptions.append(
@@ -86,30 +147,45 @@ LIMIT %(limit)s
 """
 
 
-def search_destinations(search: DestinationSearch) -> SearchResult:
-    params, assumptions = build_filters(search)
+def search_destinations(
+    search: DestinationSearch, origin: str | None = None, transport: str | None = None
+) -> SearchResult:
+    """With an origin, travel is priced per place in code and the budget filter includes it;
+    without one, the SQL filter keeps ~30% of the budget for travel."""
+    priced_travel = origin is not None
+    params, assumptions = build_filters(search, priced_travel)
     params["query_vector"] = Vector(get_embeddings().embed_query(query_text(search.query)))
-    params["limit"] = SHORTLIST_SIZE
+    # LIMIT NULL = no limit: the transport filter runs in Python, so cutting first could leave too few.
+    # shortcut: fetches every filtered row (~30 in the table); move the filter into SQL if it grows large.
+    params["limit"] = None if priced_travel else SHORTLIST_SIZE
 
     with connect() as conn:
         register_vector(conn)
         rows = conn.cursor(row_factory=dict_row).execute(SEARCH_SQL, params).fetchall()
 
-    return SearchResult(
-        candidates=[Candidate.model_validate(row) for row in rows],
-        assumptions=assumptions,
-    )
+    candidates = [Candidate.model_validate(row) for row in rows]
+    if priced_travel:
+        candidates, notes = add_transport(candidates, origin, transport, search.group_size, search.budget_total_inr)
+        assumptions.extend(notes)
+    return SearchResult(candidates=candidates[:SHORTLIST_SIZE], assumptions=assumptions)
 
 
-# The agent-facing version. LangChain validates the model's arguments against DestinationSearch
-# and passes them as keyword arguments (**fields collects them into a dict).
-# content_and_artifact: the model reads the JSON text; our code reads the SearchResult object.
-@tool("search_destinations", args_schema=DestinationSearch, response_format="content_and_artifact")
-def search_destinations_tool(**fields: Any) -> tuple[str, SearchResult]:
-    """Search Indian destinations. Hard filters: type, travel month (skips off-season places)
-    and budget. Results come in-season first, then by how well they match the query."""
-    result = search_destinations(DestinationSearch(**fields))
-    # "unsure" is our own spot-check bookkeeping and lat/lon are for transport maths; the model
-    # needs neither, and leaving them out saves tokens.
-    content = result.model_dump_json(exclude={"candidates": {"__all__": {"unsure", "lat", "lon"}}})
-    return content, result
+def make_search_tool(request: TripRequest) -> BaseTool:
+    """The search tool for one request. The origin and transport preference are fixed here, in
+    code (a closure: the inner function remembers them), so the LLM can't drop or change them."""
+    hidden = {"unsure", "lat", "lon"}  # our spot-check bookkeeping and transport maths: not for the model
+    if not request.members:
+        hidden.add("family_notes")  # "great for kids and seniors" got echoed as if it described this group
+
+    # LangChain validates the model's arguments against DestinationSearch and passes them as
+    # keyword arguments (**fields collects them into a dict).
+    # content_and_artifact: the model reads the JSON text; our code reads the SearchResult object.
+    @tool("search_destinations", args_schema=DestinationSearch, response_format="content_and_artifact")
+    def search_destinations_tool(**fields: Any) -> tuple[str, SearchResult]:
+        """Search Indian destinations. Hard filters: type, travel month (skips off-season places)
+        and budget. Results come in-season first, then by how well they match the query."""
+        result = search_destinations(DestinationSearch(**fields), request.origin, request.transport)
+        content = result.model_dump_json(exclude={"candidates": {"__all__": hidden}})
+        return content, result
+
+    return search_destinations_tool

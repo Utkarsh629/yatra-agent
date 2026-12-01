@@ -5,9 +5,8 @@ import logging
 import sys
 import uuid
 
-from langchain_core.messages import HumanMessage
-
 from yatra.config import log_level
+from yatra.events import turn_events
 from yatra.graph.build import build_graph, postgres_checkpointer
 
 
@@ -28,9 +27,11 @@ def main() -> None:
                 break
             if not text:
                 continue
-            # We pass only the new message; the checkpointer restores the rest of the state.
-            state = graph.invoke({"messages": [HumanMessage(text)]}, config)
-            print(f"yatra> {state['messages'][-1].text}\n")  # every route now ends with a reply
+            for item in turn_events(graph, config, text):
+                if item["event"] == "step":
+                    print(f"  · {item['data']}")
+                elif item["event"] in ("reply", "error"):  # the reply text already covers picks and plans
+                    print(f"yatra> {item['data']}\n")
 
 
 if __name__ == "__main__":

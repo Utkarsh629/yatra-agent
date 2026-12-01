@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
 from yatra.llm import FALLBACK_ERRORS, is_bad_generation, log_failure, structured
+from yatra.progress import report
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ def run_tool_call(tools_by_name: dict[str, BaseTool], call: ToolCall) -> ToolMes
     tool = tools_by_name.get(call["name"])
     if tool is None:
         return ToolMessage(f"Unknown tool {call['name']!r}.", tool_call_id=call["id"], status="error")
+    report({"tool": call["name"], "args": call["args"]})  # events.py turns it into a progress step
     try:
         return tool.invoke(call)  # given a whole ToolCall, a LangChain tool returns a ToolMessage
     except Exception as error:  # bad arguments (ValidationError), database down, ...

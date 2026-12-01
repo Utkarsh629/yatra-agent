@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, Field
@@ -10,7 +11,8 @@ from yatra.agents import run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
 from yatra.llm import get_models
 from yatra.models import TripRequest
-from yatra.tools.destinations import STAY_SHARE_OF_BUDGET, Candidate, SearchResult, search_destinations_tool
+from yatra.progress import report_step
+from yatra.tools.destinations import Candidate, SearchResult, fits_budget, make_search_tool
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +25,18 @@ Use the search_destinations tool, starting with the trip facts below as filters.
 If a search returns nothing, you may search again without the type or month filter (say so in your
 note), but never raise or drop the budget. At most {max_calls} searches.
 Then choose the best 3-4 results for THIS group, best first, and explain each in one or two sentences.
-Use only facts from the search results (season, family notes, description). Don't restate the cost:
-it is shown next to each pick. Mention kids, seniors or diet only if the trip facts list such members.
-Never suggest a place that is not in the results.
+Use only facts from the search results. Never write prices or amounts: code shows the cost next
+to each pick. Never suggest a place that is not in the results.
+{group_rule}
 
 Trip facts (JSON):
 {facts}"""
 
 FINAL_ASK = "Now give your final picks."
+
+# A sentence with money in it is dropped from a reason: code owns every amount (DESIGN decision 16).
+# \b = word boundary, so "hours" or "Hers" don't match "rs".
+MONEY = re.compile(r"₹|\bRs\b|\bINR\b")
 
 
 class Pick(BaseModel):
@@ -64,6 +70,29 @@ def trip_facts(request: TripRequest) -> tuple[dict, list[str]]:
     return {key: value for key, value in facts.items() if value not in (None, [])}, assumptions
 
 
+def group_rule(request: TripRequest) -> str:
+    """Built from the request, like the Planner's group_rules: a rule naming absent members (kids,
+    seniors) made the model write about them anyway."""
+    kinds = []
+    for age, word in (("child", "kids"), ("senior", "seniors")):
+        if any(m.age_group == age for m in request.members):
+            kinds.append(word)
+    if any(m.mobility == "limited" for m in request.members):
+        kinds.append("someone with limited mobility")
+    kinds.extend(sorted({f"{m.diet} eaters" for m in request.members if m.diet in ("veg", "jain")}))
+    if not kinds:
+        return "No kids, seniors, diet or mobility needs were described: don't mention any."
+    return (f"The group has {', '.join(kinds)}. Mention only these needs; family_notes describe who a "
+            "place suits in general, so use them only where they match this group.")
+
+
+def strip_money(reason: str) -> str:
+    """Drop every sentence that mentions money; keep the rest of the reason."""
+    # Split at the space after . ! or ? ((?<=...) looks behind), but not after "Rs." ((?<!...)).
+    sentences = re.split(r"(?<=[.!?])(?<!Rs\.)\s+", reason.strip())
+    return " ".join(s for s in sentences if not MONEY.search(s))
+
+
 def search_results(messages: list[AnyMessage]) -> list[SearchResult]:
     """Every SearchResult the tool returned during the agent run (the artifact the model never sees)."""
     return [m.artifact for m in messages if isinstance(m, ToolMessage) and isinstance(m.artifact, SearchResult)]
@@ -72,8 +101,9 @@ def search_results(messages: list[AnyMessage]) -> list[SearchResult]:
 def keep_valid_picks(
     picks: list[Pick], results: list[SearchResult], month: int | None, budget: int | None
 ) -> tuple[list[tuple[Pick, Candidate]], list[str]]:
-    """Code checks on the agent's picks: must be a place the tool returned, in season, within budget.
-    Returns the kept (pick, candidate) pairs and the assumptions of the searches they came from."""
+    """Code checks on the agent's picks: must be a place the tool returned, in season, within budget;
+    money is removed from the reason. Returns the kept (pick, candidate) pairs and the assumptions
+    of the searches they came from."""
     kept: list[tuple[Pick, Candidate]] = []
     assumptions: list[str] = []
     for pick in picks:
@@ -85,12 +115,12 @@ def keep_valid_picks(
         if month is not None and month in candidate.avoid_months:
             logger.warning("Dropped pick %r: off-season in month %d", candidate.name, month)
             continue
-        if budget is not None and candidate.estimated_ground_cost_inr > budget * STAY_SHARE_OF_BUDGET:
+        if not fits_budget(candidate, budget):
             logger.warning("Dropped pick %r: over budget", candidate.name)
             continue
         if any(c.name == candidate.name for _, c in kept):
             continue  # the model listed it twice
-        kept.append((pick, candidate))
+        kept.append((pick.model_copy(update={"reason": strip_money(pick.reason)}), candidate))
         assumptions.extend(result.assumptions)
     return kept[:MAX_PICKS], assumptions
 
@@ -101,6 +131,14 @@ def found_places(messages: list[AnyMessage]) -> bool:
     return any(result.candidates for result in search_results(messages))
 
 
+def cost_text(c: Candidate) -> str:
+    ground = c.estimated_ground_cost_inr
+    if c.transport_total_inr is None:
+        return f"about ₹{ground:,} for the group"
+    travel = c.transport_total_inr
+    return f"about ₹{ground:,} stay + ₹{travel:,} by {c.transport_mode} both ways = ₹{ground + travel:,} for the group"
+
+
 def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], note: str | None) -> str:
     lines = [note, ""] if note else []
     if not kept:
@@ -108,9 +146,13 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
     else:
         lines.append(f"Here are {len(kept)} options:\n")
         for number, (pick, c) in enumerate(kept, start=1):  # enumerate gives (index, item) pairs
-            lines.append(f"{number}. {c.name}, {c.state} ({c.type}): about ₹{c.estimated_ground_cost_inr:,} for the group*")
-            lines.append(f"   {pick.reason}")
-        lines.append("\n* Estimate for stay, food, local travel and entry fees; trains/flights are extra.")
+            lines.append(f"{number}. {c.name}, {c.state} ({c.type}): {cost_text(c)}*")
+            if pick.reason:  # empty when every sentence mentioned money
+                lines.append(f"   {pick.reason}")
+        if any(c.transport_total_inr is not None for _, c in kept):
+            lines.append("\n* Estimates. Stay includes food, local travel and entry fees.")
+        else:
+            lines.append("\n* Estimate for stay, food, local travel and entry fees; trains/flights are extra.")
     if assumptions:
         lines.append("Assumptions:")
         # dict.fromkeys drops duplicates but keeps the first-seen order (a set would scramble it).
@@ -121,19 +163,23 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
 
 
 def discovery(state: TripState) -> dict:
+    report_step("Finding destinations that fit…")
     request = state.get("request") or TripRequest()
     facts, assumptions = trip_facts(request)
 
     # The latest user message keeps nuance the extracted facts may miss.
     prompt = [
-        SystemMessage(INSTRUCTIONS.format(max_calls=MAX_TOOL_CALLS, facts=json.dumps(facts, ensure_ascii=False))),
+        SystemMessage(INSTRUCTIONS.format(
+            max_calls=MAX_TOOL_CALLS, group_rule=group_rule(request), facts=json.dumps(facts, ensure_ascii=False),
+        )),
         state["messages"][-1],
     ]
+    search_tool = make_search_tool(request)  # origin and transport fixed in code, not by the LLM
     # Whole-run fallback (see run_with_fallback): a failed provider restarts from the original prompt.
     conversation, result = run_with_fallback(
         get_models(DISCOVERY_MODEL),
         lambda provider, llm: run_agent_to_schema(
-            provider, llm, [search_destinations_tool], prompt, MAX_TOOL_CALLS, DiscoveryResult, FINAL_ASK,
+            provider, llm, [search_tool], prompt, MAX_TOOL_CALLS, DiscoveryResult, FINAL_ASK,
             found_places,
         ),
     )

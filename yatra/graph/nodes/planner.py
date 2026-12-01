@@ -15,6 +15,7 @@ from yatra.itinerary import (
 )
 from yatra.llm import get_models, get_structured, is_bad_generation, log_failure
 from yatra.models import Destination, TripRequest, destinations_by_name
+from yatra.progress import report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
     TransportOption, TransportResult, assumed_departure, flights_url, for_model, search_flights_tool,
@@ -231,6 +232,7 @@ def planner(state: TripState) -> dict:
         return {"messages": [AIMessage(unknown_destination_reply(request.destination or "that place"))],
                 "itinerary": None, "planned_request": None}
 
+    report_step(f"Planning your trip to {destination.name}…")
     rules, assumptions = plan_setup(request, destination)
     prompt = [SystemMessage(INTRO + SEARCH_STEP + rules), state["messages"][-1]]  # latest message keeps nuance
     tools = tools_for(request)
@@ -260,6 +262,14 @@ def planner(state: TripState) -> dict:
     }
 
 
+def fix_step(fails: list[str]) -> str:
+    """Progress text for a fix call: the first problem, and how many more."""
+    if not fails:
+        return "Fixing the plan…"
+    more = f" (+{len(fails) - 1} more)" if len(fails) > 1 else ""
+    return f"Fixing: {fails[0].rstrip('.')}{more}…"
+
+
 def planner_fix(state: TripState) -> dict:
     """One structured call (no tool loop) that fixes the Critic's fails, choosing transport from the
     options saved from the Planner's search. Per-call fallback is safe: the prompt is our own text."""
@@ -267,6 +277,8 @@ def planner_fix(state: TripState) -> dict:
     itinerary = state["itinerary"]
     options = state.get("transport_options", [])
     attempts = state.get("attempts", 0) + 1
+    fails = [p.message for p in state.get("critique", []) if p.severity == "fail"]
+    report_step(fix_step(fails))
     destination = find_destination(request)
     rules, _ = plan_setup(request, destination)
 
@@ -276,7 +288,7 @@ def planner_fix(state: TripState) -> dict:
         days=itinerary.days, notes=itinerary.notes,
     )
     work = {
-        "problems": [p.message for p in state.get("critique", []) if p.severity == "fail"],
+        "problems": fails,
         "plan": current.model_dump(),
         "transport_options": [for_model(option) for option in options],
     }

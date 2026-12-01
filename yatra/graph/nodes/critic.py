@@ -13,6 +13,7 @@ from yatra.graph.state import TripState
 from yatra.itinerary import Itinerary
 from yatra.llm import get_structured, log_failure
 from yatra.models import Destination, TripRequest
+from yatra.progress import report_step
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ def review(itinerary: Itinerary, request: TripRequest, destination: Destination)
 
 
 def critic(state: TripState) -> dict:
+    report_step("Checking the fixed plan…" if state.get("attempts") else "Checking the plan…")
     request = state.get("request") or TripRequest()
     itinerary = state["itinerary"]
     destination = find_destination(request)

@@ -1,7 +1,18 @@
 import pytest
 from pydantic import ValidationError
 
-from yatra.tools.destinations import DestinationSearch, build_filters, search_destinations
+from yatra.itinerary import leg_cost
+from yatra.models import destinations_by_name
+from yatra.tools.destinations import (
+    Candidate, DestinationSearch, add_transport, build_filters, cheapest_round_trip, fits_budget, search_destinations,
+)
+from yatra.tools.transport import search_transport
+
+SHIMLA = destinations_by_name()["shimla"]
+
+
+def candidate(ground: int, transport: int | None = None) -> Candidate:
+    return Candidate(**SHIMLA.model_dump(), estimated_ground_cost_inr=ground, transport_total_inr=transport)
 
 
 # ---- unit tests: filter building (no network) ----
@@ -21,6 +32,45 @@ def test_budget_keeps_30_percent_for_transport():
     assert params["max_ground_cost"] == 42_000
     assert params["days"] == 5
     assert len(assumptions) == 1  # only the budget assumption; days and month were given
+
+
+def test_known_origin_leaves_only_a_loose_ground_filter_in_sql():
+    search = DestinationSearch(query="hills", group_size=4, budget_total_inr=60_000, days=5, month=12)
+    params, assumptions = build_filters(search, priced_travel=True)
+    assert params["max_ground_cost"] == 60_000  # travel is priced per place in code afterwards
+    assert assumptions == []
+
+
+def test_fits_budget_uses_travel_price_when_known_else_30_percent():
+    assert fits_budget(candidate(40_000, transport=15_000), 60_000)
+    assert not fits_budget(candidate(40_000, transport=25_000), 60_000)
+    assert not fits_budget(candidate(45_000), 60_000)  # no travel price: ground must fit in 42,000
+    assert fits_budget(candidate(45_000), None)
+
+
+def test_cheapest_round_trip_is_lowest_fare_both_ways_for_the_group():
+    options = search_transport("train", "Delhi", SHIMLA).options
+    cheapest = min(leg_cost(o)[0] for o in options)  # from the real data, not a number typed here
+    assert cheapest_round_trip("Delhi", "train", SHIMLA, 4) == (cheapest * 2 * 4, "train")
+
+
+def test_cheapest_round_trip_without_data_is_none():
+    assert cheapest_round_trip("Atlantis", None, SHIMLA, 4) is None
+
+
+def test_add_transport_drops_places_over_budget_with_travel():
+    total, _ = cheapest_round_trip("Delhi", "train", SHIMLA, 4)
+    fits, over = candidate(60_000 - total), candidate(60_000 - total + 1)
+    kept, notes = add_transport([fits, over], "Delhi", "train", 4, 60_000)
+    assert kept == [fits.model_copy(update={"transport_total_inr": total, "transport_mode": "train"})]
+    assert any("cheapest option from Delhi" in n for n in notes)
+
+
+def test_add_transport_unknown_origin_falls_back_to_30_percent():
+    kept, notes = add_transport([candidate(42_000), candidate(42_001)], "Atlantis", None, 4, 60_000)
+    assert [c.estimated_ground_cost_inr for c in kept] == [42_000]
+    assert any("No transport data for travel from Atlantis" in n for n in notes)
+    assert any("30% of the budget" in n for n in notes)
 
 
 @pytest.mark.parametrize("bad", [
@@ -71,3 +121,11 @@ def test_budget_filter_drops_expensive_destinations():
     assert capped.candidates, "expected some hill stations within ₹60k for 4"
     assert all(c.estimated_ground_cost_inr <= 42_000 for c in capped.candidates)
     assert any(c.estimated_ground_cost_inr > 42_000 for c in uncapped.candidates)
+
+
+@pytest.mark.integration
+def test_known_origin_prices_travel_for_every_place():
+    search = DestinationSearch(query="hill station", group_size=4, month=12, type="hill", budget_total_inr=60_000)
+    result = search_destinations(search, origin="Delhi")
+    assert result.candidates, "expected some hill stations within ₹60k for 4 from Delhi"
+    assert all(c.estimated_ground_cost_inr + c.transport_total_inr <= 60_000 for c in result.candidates)
