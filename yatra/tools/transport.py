@@ -121,6 +121,16 @@ def load_flight_routes() -> list[FlightRoute]:
 
 # ---- What the tools return ----
 
+LONG_ROAD_KM = 100  # a longer road leg is a real part of the journey, so the mode label names it
+
+
+def mode_label(mode: str, road_km: int | None) -> str:
+    """"train", or "train + 300 km road" when the road leg from the hub is long."""
+    if road_km is not None and road_km > LONG_ROAD_KM:
+        return f"{mode} + {road_km} km road"
+    return mode
+
+
 class LastMile(BaseModel):
     """Road leg from the station/airport to the destination town."""
     km: int

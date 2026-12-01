@@ -35,13 +35,13 @@ SEARCH = SearchResult(candidates=[OOTY, MUNNAR, SHIMLA], assumptions=["Trip leng
 def test_trip_facts_assumes_group_of_two_when_unknown():
     facts, assumptions = trip_facts(TripRequest(budget_per_person_inr=10_000, trip_type="hill"))
     assert facts == {"group_size": 2, "budget_total_inr": 20_000, "type": "hill"}
-    assert assumptions == ["Group size not given; assumed 2 people."]
+    assert assumptions == ["Group size not given; assumed 2 people.", "Trip length not given; assumed 4 days."]
 
 
 def test_trip_facts_uses_members_and_skips_unknowns():
-    facts, assumptions = trip_facts(TripRequest(members=[Member(label="Dad"), Member(label="me")], month=12))
+    facts, assumptions = trip_facts(TripRequest(members=[Member(label="Dad"), Member(label="me")], month=12, days=5))
     assert facts["group_size"] == 2 and facts["month"] == 12
-    assert "budget_total_inr" not in facts and "days" not in facts
+    assert "budget_total_inr" not in facts
     assert assumptions == []
 
 
@@ -122,6 +122,24 @@ def test_strip_money_drops_sentences_with_amounts(reason, expected):
     assert strip_money(reason) == expected
 
 
+def test_all_money_reason_falls_back_to_the_description():
+    kept, _ = keep_valid_picks([Pick(name="Ooty", reason="Only ₹20k for four.")], [SEARCH], None, None)
+    assert kept[0][0].reason == "A test hill station with views."  # OOTY's description, from the data
+
+
+def test_days_assumption_shown_even_when_the_llm_passes_days(fake_llm, monkeypatch):
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda *args: SearchResult(candidates=[OOTY], assumptions=[]))
+    replies = iter([
+        AIMessage("", tool_calls=[{"name": "search_destinations", "args": {"query": "hills", "group_size": 4, "days": 4},
+                                   "id": "1", "type": "tool_call"}]),
+        AIMessage("Ooty."),
+    ])
+    fake_llm(discovery_module, reply=lambda prompt: next(replies),
+             structured=lambda prompt: DiscoveryResult(picks=[Pick(name="Ooty", reason="Cool.")]))
+    result = discovery({"messages": [HumanMessage("hills")], "request": TripRequest(group_size=4)})
+    assert result["messages"][0].content.count("Trip length not given; assumed 4 days.") == 1
+
+
 def test_keep_valid_picks_strips_money_from_reasons():
     kept, _ = keep_valid_picks([Pick(name="Ooty", reason="Cool in December. Just ₹20k.")], [SEARCH], None, None)
     assert kept[0][0].reason == "Cool in December."
@@ -143,6 +161,10 @@ def test_format_reply_shows_travel_cost_when_priced():
     assert "about ₹20,000 stay + ₹9,000 by train both ways = ₹29,000 for the group*" in reply
     assert "trains/flights are extra" not in reply
     assert "\n   \n" not in reply  # an empty reason gets no line
+
+    long_road = priced.model_copy(update={"transport_road_km": 250})
+    reply = format_reply([(Pick(name="Ooty", reason="r"), long_road)], [], note=None)
+    assert "by train + 250 km road both ways" in reply
 
 
 def test_search_results_reads_only_tool_artifacts():

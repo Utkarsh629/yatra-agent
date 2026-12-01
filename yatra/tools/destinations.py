@@ -12,7 +12,7 @@ from yatra.db import connect
 from yatra.itinerary import leg_cost
 from yatra.llm import get_embeddings, query_text
 from yatra.models import Destination, DestinationType, Month, TripRequest
-from yatra.tools.transport import Mode, resolve_origin, search_transport
+from yatra.tools.transport import Mode, TransportOption, resolve_origin, search_transport
 
 STAY_SHARE_OF_BUDGET = 0.7  # without train/flight prices, ~30% of the budget is kept for them
 DEFAULT_DAYS = 4
@@ -36,6 +36,7 @@ class Candidate(Destination):
     # Defaults keep checkpoints saved before these fields existed loadable.
     transport_total_inr: int | None = None
     transport_mode: Mode | None = None
+    transport_road_km: int | None = None  # road leg from the station/airport, if any
 
 
 def fits_budget(candidate: Candidate, budget: int | None) -> bool:
@@ -50,19 +51,17 @@ def fits_budget(candidate: Candidate, budget: int | None) -> bool:
 
 def cheapest_round_trip(
     origin: str, transport: str | None, destination: Destination, people: int
-) -> tuple[int, Mode] | None:
+) -> tuple[int, TransportOption] | None:
     """Cheapest option for the preferred mode(s), at its lowest listed fare plus any road leg, both
-    ways (return assumed to cost the same), for the whole group. Same mode choice as the Planner."""
+    ways (return assumed to cost the same), for the whole group. Same mode choice as the Planner.
+    Returns (group total, the cheapest option)."""
     modes: tuple[Mode, ...] = (transport,) if transport in ("train", "flight") else ("train", "flight")
-    fares = [
-        (leg_cost(option)[0], option.mode)  # leg_cost = (min, max) per person, fare + road leg
-        for mode in modes
-        for option in search_transport(mode, origin, destination).options
-    ]
-    if not fares:
+    options = [option for mode in modes for option in search_transport(mode, origin, destination).options]
+    if not options:
         return None
-    per_person, mode = min(fares)  # tuples compare by their first item: the lowest fare wins
-    return per_person * 2 * people, mode
+    # leg_cost = (min, max) per person, fare + road leg; key= picks the option with the lowest min
+    cheapest = min(options, key=lambda option: leg_cost(option)[0])
+    return leg_cost(cheapest)[0] * 2 * people, cheapest
 
 
 def add_transport(
@@ -76,8 +75,11 @@ def add_transport(
     for candidate in candidates:
         trip = cheapest_round_trip(origin, transport, candidate, people) if city else None
         if trip is not None:
-            total, mode = trip
-            candidate = candidate.model_copy(update={"transport_total_inr": total, "transport_mode": mode})
+            total, option = trip
+            candidate = candidate.model_copy(update={
+                "transport_total_inr": total, "transport_mode": option.mode,
+                "transport_road_km": option.last_mile.km if option.last_mile else None,
+            })
         elif city and budget is not None:
             notes.append(f"No train/flight data to {candidate.name}; kept about 30% of the budget for travel there.")
         if fits_budget(candidate, budget):

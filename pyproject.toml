@@ -6,15 +6,20 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "langgraph",
     "langchain-google-genai",
-    "psycopg[binary]",
+    "psycopg[binary,pool]",
     "pgvector",
     "python-dotenv",
     "langchain-groq>=1.2.1",
     "langgraph-checkpoint-postgres>=3.2.1",
+    "fastapi>=0.135",
+    "uvicorn>=0.55.0",
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest",
+]
 
 # Makes `yatra` an installed (editable) package, so `import yatra` works from any script.
 [build-system]

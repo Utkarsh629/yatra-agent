@@ -198,10 +198,19 @@ def test_return_leg_reads_from_destination_to_origin():
         last_mile=LastMile(km=30, fare_per_person_inr=300, hours=1),
     )
     back = leg_text("Coming back", option, back=True)
-    assert back[0] == "Coming back: first about 30 km by road (~1 h, ₹300 per person, estimated) to Goa."
+    assert back[0] == "Coming back by train: first about 30 km by road (~1 h, ₹300 per person, estimated) to Goa."
     assert "about 12 h from Goa to Bengaluru" in back[1]
     going = leg_text("Getting there", option)
     assert "about 12 h to Goa" in going[0] and going[1].startswith("  Then about 30 km by road")
+
+
+def test_long_road_leg_is_named_with_the_mode():
+    option = TransportOption(
+        id="t", mode="train", name="Test Express", from_city="Delhi", to_hub="Pathankot", hours=10,
+        fare_min_inr=700, fare_max_inr=700, source="distance_estimate", check_live_url="https://example.com",
+        last_mile=LastMile(km=300, fare_per_person_inr=1_500, hours=8),
+    )
+    assert leg_text("Getting there", option)[0].startswith("Getting there by train + 300 km road: Test Express")
 
 
 def test_group_size_only_prompt_assumes_no_ages_or_needs():

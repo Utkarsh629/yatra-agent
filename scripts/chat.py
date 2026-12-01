@@ -1,20 +1,16 @@
 """Chat with the graph in the terminal; state is saved in Neon, so a chat can be resumed.
 Run: uv run python scripts/chat.py [thread-id]  (Ctrl-D to quit; pass the printed id to resume)"""
 
-import logging
 import sys
 import uuid
 
-from yatra.config import log_level
+from yatra.config import setup_logging
 from yatra.events import turn_events
 from yatra.graph.build import build_graph, postgres_checkpointer
 
 
 def main() -> None:
-    # Root at WARNING keeps libraries quiet (httpx, google_genai...); LOG_LEVEL applies to our own
-    # "yatra.*" loggers only. Their records still reach the root's handler, which has no level filter.
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    logging.getLogger("yatra").setLevel(log_level())
+    setup_logging()
     thread_id = sys.argv[1] if len(sys.argv) > 1 else f"terminal-{uuid.uuid4().hex[:8]}"
     print(f"thread: {thread_id}  (resume with: uv run python scripts/chat.py {thread_id})\n")
     config = {"configurable": {"thread_id": thread_id}}  # one thread = one conversation

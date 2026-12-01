@@ -18,8 +18,8 @@ from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.progress import report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportOption, TransportResult, assumed_departure, flights_url, for_model, search_flights_tool,
-    search_trains_tool,
+    TransportOption, TransportResult, assumed_departure, flights_url, for_model, mode_label,
+    search_flights_tool, search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,7 @@ def leg_text(label: str, option: TransportOption | None, back: bool = False) -> 
     main = (f"{option.name}{travel_class}{departs}, about {option.hours:g} h {route}, "
             f"{fare_text(option)} per person (estimated).")
     road = option.last_mile
+    label = f"{label} by {mode_label(option.mode, road.km if road else None)}"
     if road is None:
         lines = [f"{label}: {main}"]
     else:

@@ -51,7 +51,8 @@ def test_fits_budget_uses_travel_price_when_known_else_30_percent():
 def test_cheapest_round_trip_is_lowest_fare_both_ways_for_the_group():
     options = search_transport("train", "Delhi", SHIMLA).options
     cheapest = min(leg_cost(o)[0] for o in options)  # from the real data, not a number typed here
-    assert cheapest_round_trip("Delhi", "train", SHIMLA, 4) == (cheapest * 2 * 4, "train")
+    total, option = cheapest_round_trip("Delhi", "train", SHIMLA, 4)
+    assert total == cheapest * 2 * 4 and option.mode == "train"
 
 
 def test_cheapest_round_trip_without_data_is_none():
@@ -62,7 +63,8 @@ def test_add_transport_drops_places_over_budget_with_travel():
     total, _ = cheapest_round_trip("Delhi", "train", SHIMLA, 4)
     fits, over = candidate(60_000 - total), candidate(60_000 - total + 1)
     kept, notes = add_transport([fits, over], "Delhi", "train", 4, 60_000)
-    assert kept == [fits.model_copy(update={"transport_total_inr": total, "transport_mode": "train"})]
+    assert [c.estimated_ground_cost_inr for c in kept] == [fits.estimated_ground_cost_inr]
+    assert kept[0].transport_total_inr == total and kept[0].transport_mode == "train"
     assert any("cheapest option from Delhi" in n for n in notes)
 
 

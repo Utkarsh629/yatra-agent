@@ -12,7 +12,8 @@ from yatra.graph.state import TripState
 from yatra.llm import get_models
 from yatra.models import TripRequest
 from yatra.progress import report_step
-from yatra.tools.destinations import Candidate, SearchResult, fits_budget, make_search_tool
+from yatra.tools.destinations import DEFAULT_DAYS, Candidate, SearchResult, fits_budget, make_search_tool
+from yatra.tools.transport import mode_label
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ def trip_facts(request: TripRequest) -> tuple[dict, list[str]]:
     """The search filters, worked out in code (not by the LLM), plus the assumptions behind them."""
     group_size, group_note = request.people()
     assumptions = [group_note] if group_note else []
+    if request.days is None:  # stated here, in code: the LLM may pass days=4 to the tool, which hides it there
+        assumptions.append(f"Trip length not given; assumed {DEFAULT_DAYS} days.")
     budget = request.total_budget()
     if budget is None and request.budget_per_person_inr is not None:  # per-person budget, assumed group
         budget = request.budget_per_person_inr * group_size
@@ -86,11 +89,23 @@ def group_rule(request: TripRequest) -> str:
             "place suits in general, so use them only where they match this group.")
 
 
+def sentences(text: str) -> list[str]:
+    # Split at the space after . ! or ? ((?<=...) looks behind), but not after "Rs." ((?<!...)).
+    return [s for s in re.split(r"(?<=[.!?])(?<!Rs\.)\s+", text.strip()) if s]
+
+
 def strip_money(reason: str) -> str:
     """Drop every sentence that mentions money; keep the rest of the reason."""
-    # Split at the space after . ! or ? ((?<=...) looks behind), but not after "Rs." ((?<!...)).
-    sentences = re.split(r"(?<=[.!?])(?<!Rs\.)\s+", reason.strip())
-    return " ".join(s for s in sentences if not MONEY.search(s))
+    return " ".join(s for s in sentences(reason) if not MONEY.search(s))
+
+
+def clean_reason(pick: Pick, candidate: Candidate) -> str:
+    """The reason without money; if nothing is left, the first money-free sentence of the
+    destination's own description from the dataset (code, no LLM)."""
+    reason = strip_money(pick.reason)
+    if reason:
+        return reason
+    return next((s for s in sentences(candidate.description) if not MONEY.search(s)), "")
 
 
 def search_results(messages: list[AnyMessage]) -> list[SearchResult]:
@@ -120,7 +135,7 @@ def keep_valid_picks(
             continue
         if any(c.name == candidate.name for _, c in kept):
             continue  # the model listed it twice
-        kept.append((pick.model_copy(update={"reason": strip_money(pick.reason)}), candidate))
+        kept.append((pick.model_copy(update={"reason": clean_reason(pick, candidate)}), candidate))
         assumptions.extend(result.assumptions)
     return kept[:MAX_PICKS], assumptions
 
@@ -136,7 +151,8 @@ def cost_text(c: Candidate) -> str:
     if c.transport_total_inr is None:
         return f"about ₹{ground:,} for the group"
     travel = c.transport_total_inr
-    return f"about ₹{ground:,} stay + ₹{travel:,} by {c.transport_mode} both ways = ₹{ground + travel:,} for the group"
+    by = mode_label(c.transport_mode, c.transport_road_km)
+    return f"about ₹{ground:,} stay + ₹{travel:,} by {by} both ways = ₹{ground + travel:,} for the group"
 
 
 def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], note: str | None) -> str:
@@ -147,7 +163,7 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
         lines.append(f"Here are {len(kept)} options:\n")
         for number, (pick, c) in enumerate(kept, start=1):  # enumerate gives (index, item) pairs
             lines.append(f"{number}. {c.name}, {c.state} ({c.type}): {cost_text(c)}*")
-            if pick.reason:  # empty when every sentence mentioned money
+            if pick.reason:  # empty only if the description had no money-free sentence either
                 lines.append(f"   {pick.reason}")
         if any(c.transport_total_inr is not None for _, c in kept):
             lines.append("\n* Estimates. Stay includes food, local travel and entry fees.")
