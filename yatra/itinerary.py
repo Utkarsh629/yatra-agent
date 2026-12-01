@@ -1,0 +1,166 @@
+"""Itinerary shapes and trip cost. The LLM writes a PlannerDraft, which has no money in it;
+plain code attaches the real transport options and does all the arithmetic (decision 16)."""
+
+import logging
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from yatra.models import Destination, TripRequest
+from yatra.tools.transport import TransportOption
+
+logger = logging.getLogger(__name__)
+
+
+# ---- What the LLM writes ----
+# Groq strict json_schema needs every field required: no defaults here ("X | None" for optional),
+# and no pattern/min constraints in the schema. Checks run in validators instead.
+
+class Activity(BaseModel):
+    start: str = Field(description='24-hour time, "HH:MM"')
+    end: str = Field(description='24-hour time, "HH:MM", after start')
+    title: str = Field(description="What the group does, e.g. 'Boat ride on Naini Lake'")
+    effort: Literal["easy", "moderate", "hard"] = Field(
+        description="easy = little walking; hard = long walks, steps or treks"
+    )
+    suits: list[str] = Field(description="Member labels this activity suits; empty list = everyone")
+
+    @field_validator("start", "end")
+    @classmethod  # Pydantic validators are class methods: they run before the object exists
+    def check_time(cls, value: str) -> str:
+        try:
+            parsed = datetime.strptime(value.strip(), "%H:%M")
+        except ValueError:
+            raise ValueError(f"time must be HH:MM (24-hour), got {value!r}") from None
+        return parsed.strftime("%H:%M")  # normalise "9:00" -> "09:00" so string comparison works
+
+    @model_validator(mode="after")
+    def check_order(self) -> "Activity":
+        if self.end <= self.start:  # safe on zero-padded HH:MM strings
+            raise ValueError(f"{self.title}: ends at {self.end}, not after its start {self.start}")
+        return self
+
+
+class DayPlan(BaseModel):
+    day: int = Field(description="Day number, starting at 1")
+    title: str = Field(description="Short theme for the day")
+    activities: list[Activity]
+
+
+class PlannerDraft(BaseModel):
+    outbound_option_id: str | None = Field(
+        description="id of the chosen option from search_trains/search_flights results; null if none fits"
+    )
+    return_option_id: str | None = Field(
+        description="id of the option for the way back (any mode from the results); null if none fits"
+    )
+    days: list[DayPlan]
+    notes: str | None = Field(description="Anything the group should know; null if nothing")
+
+
+# ---- What code builds ----
+
+class TripCost(BaseModel):
+    people: int
+    days: int
+    transport_per_person_min_inr: int  # both legs, including last-mile road legs
+    transport_per_person_max_inr: int
+    ground_per_person_inr: int  # cost_per_person_per_day_inr × days
+    per_person_min_inr: int
+    per_person_max_inr: int
+    total_min_inr: int
+    total_max_inr: int
+    excludes: list[str]  # legs not priced, e.g. "outbound transport: no data"
+
+    def total_text(self) -> str:
+        """The group total as shown to the user; always says what it leaves out."""
+        if self.total_min_inr == self.total_max_inr:
+            text = f"about ₹{self.total_min_inr:,} for the group"
+        else:
+            text = f"about ₹{self.total_min_inr:,}–{self.total_max_inr:,} for the group"
+        if self.excludes:
+            text += f" (excludes {'; '.join(self.excludes)})"
+        return text
+
+
+class Itinerary(BaseModel):
+    destination: str
+    days: list[DayPlan]
+    outbound: TransportOption | None
+    return_trip: TransportOption | None
+    cost: TripCost
+    notes: str | None
+    assumptions: list[str]
+
+
+def leg_cost(option: TransportOption) -> tuple[int, int]:
+    """(min, max) per person for one leg: fare plus the road leg to the town, if any."""
+    road = option.last_mile.fare_per_person_inr if option.last_mile else 0
+    return option.fare_min_inr + road, option.fare_max_inr + road
+
+
+def trip_cost(
+    destination: Destination, people: int, days: int,
+    outbound: TransportOption | None, return_trip: TransportOption | None,
+) -> TripCost:
+    transport_min = transport_max = 0
+    excludes = []
+    for label, option in (("outbound transport", outbound), ("return transport", return_trip)):
+        if option is None:
+            excludes.append(f"{label}: no data")  # counted as ₹0, so the total must say so
+            continue
+        low, high = leg_cost(option)
+        transport_min += low
+        transport_max += high
+
+    ground = destination.cost_per_person_per_day_inr * days
+    per_person_min, per_person_max = transport_min + ground, transport_max + ground
+    return TripCost(
+        people=people, days=days,
+        transport_per_person_min_inr=transport_min, transport_per_person_max_inr=transport_max,
+        ground_per_person_inr=ground,
+        per_person_min_inr=per_person_min, per_person_max_inr=per_person_max,
+        total_min_inr=per_person_min * people, total_max_inr=per_person_max * people,
+        excludes=excludes,
+    )
+
+
+def attach_options(
+    draft: PlannerDraft, options: list[TransportOption]
+) -> tuple[TransportOption | None, TransportOption | None]:
+    """Swap the draft's option ids for the real options the tools returned. An id the tools
+    never returned (a model slip) is dropped, so a made-up fare can never reach the plan."""
+    by_id = {option.id: option for option in options}
+
+    def find(option_id: str | None) -> TransportOption | None:
+        if option_id is None:
+            return None
+        if option_id not in by_id:
+            logger.warning("Dropped transport option %r: not in the search results", option_id)
+        return by_id.get(option_id)  # dict.get returns None for a missing key
+
+    return find(draft.outbound_option_id), find(draft.return_option_id)
+
+
+def build_itinerary(
+    draft: PlannerDraft, options: list[TransportOption], destination: Destination, request: TripRequest
+) -> Itinerary:
+    outbound, return_trip = attach_options(draft, options)
+    people, people_note = request.people()
+    days = len(draft.days)  # cost what was planned; the Critic checks it against request.days
+
+    assumptions = [people_note] if people_note else []
+    assumptions.append(
+        f"Stay, food, local travel and entry fees estimated at ₹{destination.cost_per_person_per_day_inr:,} "
+        f"per person per day × {days} days (nights on an overnight train are not deducted)."
+    )
+    if return_trip is not None:
+        assumptions.append("Return fare and journey time assumed the same as the outbound direction.")
+    assumptions.append("All prices are estimates; check live prices before booking.")
+
+    return Itinerary(
+        destination=destination.name, days=draft.days, outbound=outbound, return_trip=return_trip,
+        cost=trip_cost(destination, people, days, outbound, return_trip),
+        notes=draft.notes, assumptions=assumptions,
+    )

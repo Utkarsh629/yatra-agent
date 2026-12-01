@@ -13,6 +13,7 @@ DESTINATIONS_FILE = Path(__file__).parent.parent / "data" / "destinations.json"
 # Annotated attaches validation rules to a type, so every Month is checked to be 1..12.
 Month = Annotated[int, Field(ge=1, le=12)]
 DestinationType = Literal["hill", "beach", "heritage", "spiritual", "wildlife"]
+DEFAULT_GROUP_SIZE = 2  # used only if the user never answered Clarify's group-size question
 
 
 class Destination(BaseModel):
@@ -92,6 +93,13 @@ class TripRequest(BaseModel):
     )
     pace: Literal["relaxed", "moderate", "packed"] | None = None
     transport: Literal["train", "flight", "any"] | None = None
+
+    def people(self) -> tuple[int, str | None]:
+        """Group size for costing and search, plus the assumption to show if it had to be guessed."""
+        known = self.group_size or len(self.members)  # 0 members = unknown
+        if known:
+            return known, None
+        return DEFAULT_GROUP_SIZE, f"Group size not given; assumed {DEFAULT_GROUP_SIZE} people."
 
     def total_budget(self) -> int | None:
         """Group total in INR, or None if no budget (or no way to know the group size)."""

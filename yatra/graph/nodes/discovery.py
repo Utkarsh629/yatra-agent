@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 DISCOVERY_MODEL = "flash"  # DESIGN: agents use Flash
 MAX_TOOL_CALLS = 3
 MAX_PICKS = 4
-DEFAULT_GROUP_SIZE = 2  # used only if the user never answered Clarify's group-size question
 FINAL_ATTEMPTS = 2  # structured final answer: first try + one retry
 
 INSTRUCTIONS = """You help an Indian family or friend group choose where to travel.
@@ -48,11 +47,8 @@ class DiscoveryResult(BaseModel):
 
 def trip_facts(request: TripRequest) -> tuple[dict, list[str]]:
     """The search filters, worked out in code (not by the LLM), plus the assumptions behind them."""
-    assumptions = []
-    group_size = request.group_size or len(request.members)
-    if group_size == 0:
-        group_size = DEFAULT_GROUP_SIZE
-        assumptions.append(f"Group size not given; assumed {DEFAULT_GROUP_SIZE} people.")
+    group_size, group_note = request.people()
+    assumptions = [group_note] if group_note else []
     budget = request.total_budget()
     if budget is None and request.budget_per_person_inr is not None:  # per-person budget, assumed group
         budget = request.budget_per_person_inr * group_size

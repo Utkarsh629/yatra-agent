@@ -10,12 +10,17 @@ from yatra.graph.nodes.discovery import discovery
 from yatra.graph.nodes.intake import intake
 from yatra.graph.router import router
 from yatra.graph.state import TripState
+from yatra.itinerary import Activity, DayPlan, Itinerary, TripCost
 from yatra.models import Member, TripRequest
 from yatra.tools.destinations import Candidate
+from yatra.tools.transport import LastMile, TransportOption
 
 # Checkpointers must only rebuild types they trust (loading arbitrary classes can run code).
 # LangGraph's own types (messages etc.) are always allowed; this adds ours. Pass to every checkpointer.
-CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[TripRequest, Member, Candidate])
+CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
+    TripRequest, Member, Candidate,
+    Itinerary, DayPlan, Activity, TripCost, TransportOption, LastMile,
+])
 
 
 def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:

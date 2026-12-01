@@ -78,8 +78,8 @@ flowchart TD
 | Router | Plain code | — | Required details depend on the route (see F2). Missing and not yet asked → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
 | Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
 | Discovery | Agent (tool loop, max 3 tool calls) | Flash | Tool: search destinations (SQL filters incl. season + pgvector; no separate season tool, the SQL already excludes avoid-months and ranks best-months first). Returns 3–4 ranked options with reasons. Code then drops any pick not returned by the tool, off-season or over budget |
-| Planner | Agent (tool loop) | Flash | Tools: search trains, search flights, cost calculator. Returns an `Itinerary` |
-| Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage; LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
+| Planner | Agent (tool loop) | Flash | Tools: search trains, search flights. Returns a `PlannerDraft` (days, activities, chosen transport option ids, no money); code attaches the real options and computes the cost into an `Itinerary` |
+| Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage, and travel days (day 1 starts after arrival: an overnight arrival means a mid-morning start and a lighter day 1; the last day ends before the return departure); LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
 
 Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later.
 
@@ -102,6 +102,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
 | 14 | Agent loop | Hand-written `run_tool_agent(llm, tools, messages, max_tool_calls)` in `yatra/agents.py`, shared by Discovery and Planner; final answer via structured output | `langchain.agents.create_agent` (LangGraph's `create_react_agent` is deprecated) | No new dependency; ~30 lines I can explain line by line; hard cap on tool calls |
 | 15 | Transport fallback | Curated routes → distance estimate (straight-line × 1.3, rates calibrated to the curated fares), labeled; nearby origins mapped to the nearest supported city | Curated routes only, "check live" link when missing | ~20 routes can't cover 6 origins × 30 destinations; every pair gets a labeled price, and the chain does real work |
+| 16 | Trip money | Code does all money: the LLM picks transport options by id, code attaches the tool's fare and computes per-person and group cost (`yatra/itinerary.py`); no cost calculator tool | LLM writes prices, or calls a calculator tool | LLMs copy and add numbers unreliably; an id the tools never returned is dropped, so no made-up fare reaches the plan. A unit test checks `PlannerDraft` has no money fields |
 
 ## Data design
 
@@ -193,7 +194,7 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | route | Next step: clarify / discover / plan |
 | asked | Details Clarify has already asked about; each is asked at most once so an unanswerable question can't loop |
 | candidates | Discovery's checked picks, best first (the user picks one by number or name; Intake sets `destination`) |
-| itinerary | `Itinerary`: transport to and back, days → activities, stay estimate, assumptions |
+| itinerary | `Itinerary`: transport to and back (real `TransportOption`s), days → activities (HH:MM times, effort, which members each suits), `TripCost`, notes, assumptions. Ground cost = cost/day × planned days, labeled (overnight-train nights not deducted). Any unpriced leg counts ₹0 and the displayed total names it ("excludes outbound transport: no data") |
 | critique | Problems found by the critic |
 | attempts | Planner retries so far (max 2) |
 
