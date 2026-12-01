@@ -1,0 +1,36 @@
+-- Safe to run more than once. Paste into the Neon SQL Editor or: psql "$DATABASE_URL" -f sql/schema.sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS destinations (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,            -- the loader upserts by name
+  state TEXT NOT NULL,
+  type TEXT NOT NULL,                   -- hill / beach / heritage / spiritual / wildlife
+  best_months INT[] NOT NULL,           -- 1 = Jan ... 12 = Dec
+  avoid_months INT[] NOT NULL,
+  -- stay + food + local travel + entry fees per person per day; excludes long-distance transport
+  cost_per_person_per_day_inr INT NOT NULL,
+  nearest_airport TEXT, nearest_station TEXT,
+  family_notes TEXT, description TEXT NOT NULL,
+  embedding vector(768)
+);
+
+CREATE TABLE IF NOT EXISTS trips (
+  id UUID PRIMARY KEY,
+  user_name TEXT, thread_id TEXT,
+  request JSONB, itinerary JSONB,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS usage (
+  user_name TEXT, day DATE, plans INT DEFAULT 0,
+  PRIMARY KEY (user_name, day)
+);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+  id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ DEFAULT now(),
+  version TEXT, mode TEXT,          -- 'agent' or 'baseline'
+  pass_rate REAL, avg_retries REAL,
+  avg_llm_calls REAL, avg_latency_ms INT
+);
+-- LangGraph checkpoint tables are created by PostgresSaver.setup() (Day 2)

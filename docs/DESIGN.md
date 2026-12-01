@@ -91,7 +91,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 2 | Routing | Code router (if/else on trip state) | LLM supervisor | Routing is deterministic once intake extracts fields; supervisor = extra call + failure point. Future scope |
 | 3 | Framework | LangGraph | CrewAI, Google ADK, no framework | Maps 1:1 to the graph; loops, state, Postgres checkpointer built in |
 | 4 | LLMs | Gemini Flash (agents), Flash-Lite (intake), Groq fallback | One model only | Best free tool-calling; per-task model choice stretches quota; fallback survives 429s |
-| 5 | Embeddings | Gemini embeddings | Local sentence-transformers | ~50 docs embedded once; local model too heavy for free server RAM |
+| 5 | Embeddings | Gemini embeddings | Local sentence-transformers | ~30 docs embedded once; local model too heavy for free server RAM |
 | 6 | Travel data | Static routes and fares + price estimates, labeled by source | Live APIs | No reliable free Indian rail API; Amadeus self-service closed July 2026; no booking needed |
 | 7 | Database | PostgreSQL + pgvector on Neon | MongoDB Atlas, SQLite | One store for trips, checkpoints and vectors; Neon wakes automatically |
 | 8 | Backend | FastAPI + SSE streaming | Flask, Spring Boot | Same Python codebase as agents; async streaming of agent steps |
@@ -111,22 +111,27 @@ Travel data is split by how often it changes: stable data is stored, volatile da
 | Train seat availability | Not shown; "Check on IRCTC" link | — |
 | Flight routes | `data/flight_routes.json` | — |
 | Flight prices | Typical fare range per route; Duffel sandbox optional for demo | estimated |
-| Destinations | `data/destinations.json`, ~50 entries, loaded into Postgres | — |
+| Destinations | `data/destinations.json`: 15 entries on Day 1, ~30 by Day 2, loaded into Postgres | — |
 
 Each data source sits behind one interface (`TransportProvider.search(origin, destination, date)`) with a fallback chain, so a live provider can be added later without touching agent code.
 
 **Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, family_notes, description (embedded).
 
+- Each entry has an `unsure` list naming fields drafted by Claude and not yet spot-checked by the author; a field leaves the list once checked. All costs are labeled estimates.
+- Months are integers 1–12 everywhere (JSON, SQL, Pydantic), so "Dec" / "December" can't mismatch.
+- `cost_per_person_per_day_inr` = stay + food + local travel + entry fees, per person per day. It **excludes** long-distance transport (trains/flights to and from the destination), which the Planner prices separately.
+
 **Database tables (Neon Postgres)**
 
 ```sql
+-- Full, runnable version: sql/schema.sql (uses IF NOT EXISTS)
 CREATE EXTENSION vector;
 
 CREATE TABLE destinations (
   id SERIAL PRIMARY KEY,
-  name TEXT, state TEXT, type TEXT,
-  best_months TEXT[], avoid_months TEXT[],
-  cost_per_day_inr INT,
+  name TEXT NOT NULL UNIQUE, state TEXT, type TEXT,
+  best_months INT[], avoid_months INT[],   -- 1..12
+  cost_per_person_per_day_inr INT,         -- excludes long-distance transport
   nearest_airport TEXT, nearest_station TEXT,
   family_notes TEXT, description TEXT,
   embedding vector(768)
@@ -231,13 +236,14 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 **Day 1 — Foundation and discovery**
 
 - [ ] Repo, `.env.example`, Neon database, pgvector, tables
-- [ ] Destinations dataset (~50, spot-checked) + embeddings loaded
+- [ ] Destinations dataset (15, spot-checked) + embeddings loaded
 - [ ] LangGraph skeleton: Intake → Router → Clarify / Discovery / Planner → Critic
 - [ ] Intake (Flash-Lite) and Discovery agent working in the terminal
 - [ ] LangSmith tracing on; draft resume bullets
 
 **Day 2 — Planning and self-correction**
 
+- [ ] Grow destinations to ~30 (spot-checked) and re-load embeddings
 - [ ] Train and flight data files + provider interface with fallback
 - [ ] Planner agent with tools (transport search, budget calculator)
 - [ ] Critic: code checks + one LLM review; retry loop capped at 2
