@@ -49,7 +49,7 @@ Yatra Agent is a multi-agent travel planner for Indian families and groups: it h
 | Cost | Runs entirely on free tiers; about 6–9 LLM calls per planned trip |
 | Resilience | Gemini rate-limit errors fall back to Groq automatically; a failed data provider never crashes a plan |
 | Latency | First streamed step under 3 s; full plan under 45 s (backend already awake) |
-| Access | Shared access code + name; 15 plans per name per day |
+| Access | Shared access code + name; `DAILY_AGENT_RUNS` (20) Discovery/Planner runs per name per IST day |
 | Honesty | Every price shows its source; no fake "live" data |
 | Config | Model names, keys and access code in `.env`, never in code or GitHub |
 | Debuggability | Every run traced in LangSmith |
@@ -85,7 +85,7 @@ flowchart TD
 | Fix call (`planner_fix`) | Single LLM call (structured) | Flash | Gets the current draft, the fail messages and every transport option saved from the Planner's search; returns a corrected `PlannerDraft`. No tool loop; options are attached by id from the same saved list. Per-call fallback (the prompt is our own text). Shares the Planner's rules text. If the call fails, the current plan is finalized with its problems listed |
 | Finalize | Plain code | — | Writes the one reply per plan from the best attempt. An unfixable budget comes first ("This trip can't fit your budget", the minimum cost, what to change), then the plan under "If you can stretch the budget:". Open fails and warnings are listed under "Please check:" |
 
-Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later. `postgres_checkpointer()` builds `PostgresSaver(conn, serde=CHECKPOINT_SERDE)` by hand, because `from_conn_string()` takes no serializer and the allowlist must apply to every load; the connection uses the settings LangGraph's pool sets (autocommit, `prepare_threshold=0` for Neon's pooler, dict rows). `setup()` runs on each start (safe to re-run) and works on Neon's pooled URL. One connection for the terminal chat; the API uses `pooled_checkpointer()`: a `psycopg_pool.ConnectionPool` (1–5 connections, same settings) with `check=ConnectionPool.check_connection`, because Neon closes idle connections when it suspends and the first request after a quiet spell would otherwise fail.
+Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later. `postgres_checkpointer()` builds `PostgresSaver(conn, serde=CHECKPOINT_SERDE)` by hand, because `from_conn_string()` takes no serializer and the allowlist must apply to every load; the connection uses the settings LangGraph's pool sets (autocommit, `prepare_threshold=0` for Neon's pooler, dict rows). `setup()` runs on each start (safe to re-run) and works on Neon's pooled URL. One connection for the terminal chat; the API's lifespan opens one `psycopg_pool.ConnectionPool` (1–5 connections, same settings) with `check=ConnectionPool.check_connection`, because Neon closes idle connections when it suspends and the first request after a quiet spell would otherwise fail. The lifespan owns the pool (closes it at shutdown) and passes it to both `pooled_checkpointer(pool)` and the usage counter.
 
 ## Tech stack and decision log
 
@@ -169,7 +169,8 @@ CREATE TABLE trips (
 );
 
 CREATE TABLE usage (
-  user_name TEXT, day DATE, plans INT DEFAULT 0,
+  user_name TEXT, day DATE,  -- day = the IST date
+  plans INT DEFAULT 0,       -- agent runs (Discovery + Planner), not finished plans
   PRIMARY KEY (user_name, day)
 );
 
@@ -211,7 +212,7 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | /api/session | `{code, name}` → `{token, name}`; wrong code → 401, bad name → 422 |
-| POST | /api/chat | `{message, thread_id?}` with `Authorization: Bearer <token>`; streams steps + final reply via SSE. No/bad/expired token → 401; another name's thread → 403 |
+| POST | /api/chat | `{message, thread_id?}` with `Authorization: Bearer <token>`; streams steps + final reply via SSE. No/bad/expired token → 401; another name's thread → 403; daily limit reached → 429 |
 | GET | /api/trips | List the user's saved trips |
 | GET | /api/trips/{id} | One saved itinerary |
 | GET | /api/health | Used by the UI to detect and wake a sleeping backend |
@@ -232,8 +233,11 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 - Shared access code (from `.env`) + a name; the backend issues a simple signed session token (`yatra/api/auth.py`, stdlib `hmac`, no JWT library): `base64url("name|expiry") + "." + base64url(HMAC-SHA256(SESSION_SECRET, payload))`, valid 7 days. The code and the signature are compared with `hmac.compare_digest`. Changing `SESSION_SECRET` logs everyone out (v1's only revocation; no logout or refresh tokens).
 - Names are normalized (trimmed, lowercased, inner spaces squeezed) and limited to 1–30 of `a-z 0-9 space . _ -`. No `:`, because thread ids use it.
 - Chats belong to names: the server mints new thread ids as `"{name}:{uuid}"` and rejects (403) a thread id that doesn't start with the token's `"{name}:"`. The check runs in a dependency, before the stream starts, so it can still send a status code.
-- Known limit: names are self-chosen, so anyone with the code can pick a new name (and, from step 21, get a fresh daily allowance) or use a friend's name. Fine for 5 friends who share the code privately.
-- `usage` table enforces 15 plans per name per day.
+- Known limit: names are self-chosen, so anyone with the code can pick a new name (and get a fresh daily allowance) or use a friend's name. Fine for 5 friends who share the code privately.
+- Daily limit (`yatra/api/usage.py`): `DAILY_AGENT_RUNS` (default 20) Discovery and Planner runs per name per IST day; Clarify and the no-change reply don't count. The day is the IST date, computed in Python and passed to SQL. A run is counted when the turn's `route` event says `discover` or `plan`, with one `INSERT … ON CONFLICT DO UPDATE SET plans = usage.plans + 1`; a failed count is logged and the turn goes on. The `plans` column keeps its name (no migration) and holds agent runs.
+- The check runs in a dependency before the stream starts: at the limit, `/api/chat` answers 429 ("Daily limit of N plans reached…", N from the setting). The route isn't known before intake runs, so at the limit **every** turn gets the 429, a clarifying one included; that also saves the intake LLM call.
+- Known limit: check and count are separate steps, so two turns sent at once at limit − 1 can both run (the UI sends one turn at a time).
+- Two stores, same methods: `PostgresUsage` (the `usage` table, on the API's pool) and `MemoryUsage` (a dict, `FAKE_GRAPH` mode only, so the 429 path runs in unit tests and in UI work).
 - Sample trip needs no code, so recruiters can see the output instantly.
 
 **Deployment**

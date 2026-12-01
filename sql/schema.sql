@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS trips (
 );
 
 CREATE TABLE IF NOT EXISTS usage (
-  user_name TEXT, day DATE, plans INT DEFAULT 0,
+  user_name TEXT, day DATE,  -- day = the IST date
+  plans INT DEFAULT 0,       -- agent runs (Discovery + Planner), not finished plans; checked against DAILY_AGENT_RUNS
   PRIMARY KEY (user_name, day)
 );
 

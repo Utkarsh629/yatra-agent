@@ -141,3 +141,14 @@ def test_real_app_starts_on_the_neon_pool(monkeypatch):
         assert real.get("/api/health").json() == {"status": "ok"}
         state = app.state.graph.get_state({"configurable": {"thread_id": "api-test-unused-thread"}})
         assert state.values == {}
+
+
+def test_daily_limit_counts_agent_runs_only(client):
+    client.app.state.daily_limit = 2  # set after startup; each test's client starts with fresh in-memory usage
+    chat(client, "hill station")  # discover: 1
+    chat(client, "ask me")  # clarify: not counted
+    chat(client, "plan it")  # plan: 2
+    response = client.post("/api/chat", json={"message": "ask me"}, headers=login(client))
+    assert response.status_code == 429  # every turn refused at the limit, even a clarifying one
+    assert "Daily limit of 2 plans" in response.json()["detail"]
+    assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other names unaffected

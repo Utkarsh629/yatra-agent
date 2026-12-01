@@ -1,0 +1,54 @@
+"""The daily limit: Discovery and Planner runs per name per IST day (the steps that spend LLM quota).
+
+Two stores with the same two methods: Postgres (the `usage` table) for the real app, and an in-memory
+dict for FAKE_GRAPH mode, so the 429 path runs in unit tests and the UI can be built against it.
+"""
+
+from collections import Counter
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from psycopg_pool import ConnectionPool
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def counts_toward_limit(route: str) -> bool:
+    """Clarify and the no-change reply are cheap; only these two routes run an agent."""
+    return route in ("discover", "plan")
+
+
+def ist_today() -> date:
+    """Computed in Python and passed to SQL, so both stores use the same day boundary (midnight IST)."""
+    return datetime.now(IST).date()
+
+
+class PostgresUsage:
+    def __init__(self, pool: ConnectionPool) -> None:
+        self.pool = pool
+
+    def runs_today(self, name: str) -> int:
+        with self.pool.connection() as conn:  # borrows a connection; returns it to the pool on exit
+            row = conn.execute("SELECT plans FROM usage WHERE user_name = %s AND day = %s",
+                               (name, ist_today())).fetchone()
+        return row["plans"] if row else 0  # the pool's connections return dict rows
+
+    def add_run(self, name: str) -> None:
+        # One statement: the database does the +1, so two turns finishing together can't lose a count.
+        with self.pool.connection() as conn:
+            conn.execute("""INSERT INTO usage (user_name, day, plans) VALUES (%s, %s, 1)
+                            ON CONFLICT (user_name, day) DO UPDATE SET plans = usage.plans + 1""",
+                         (name, ist_today()))
+
+
+class MemoryUsage:
+    """FAKE_GRAPH mode only: forgotten when the server restarts."""
+
+    def __init__(self) -> None:
+        self.counts: Counter[tuple[str, date]] = Counter()  # a dict whose missing keys read as 0
+
+    def runs_today(self, name: str) -> int:
+        return self.counts[(name, ist_today())]
+
+    def add_run(self, name: str) -> None:
+        self.counts[(name, ist_today())] += 1

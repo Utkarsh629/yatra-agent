@@ -50,18 +50,12 @@ def postgres_checkpointer() -> Iterator[PostgresSaver]:
         yield saver
 
 
-@contextmanager
-def pooled_checkpointer() -> Iterator[PostgresSaver]:
-    """The same checkpointer on a connection pool, for the API: each request borrows a connection.
-    check= tests a connection before lending it: Neon closes idle connections when it suspends,
-    and without the check the first request after a quiet spell would fail."""
-    with ConnectionPool(
-        require("DATABASE_URL"), kwargs=CONNECTION_KWARGS, min_size=1, max_size=5,
-        check=ConnectionPool.check_connection,
-    ) as pool:
-        saver = PostgresSaver(pool, serde=CHECKPOINT_SERDE)
-        saver.setup()
-        yield saver
+def pooled_checkpointer(pool: ConnectionPool) -> PostgresSaver:
+    """The same checkpointer on the API's connection pool (opened with CONNECTION_KWARGS by the caller,
+    which also closes it): each request borrows a connection."""
+    saver = PostgresSaver(pool, serde=CHECKPOINT_SERDE)
+    saver.setup()
+    return saver
 
 
 def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:
