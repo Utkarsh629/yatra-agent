@@ -1,0 +1,20 @@
+[project]
+name = "yatra-agent"
+version = "0.1.0"
+description = "Multi-agent travel planner for Indian families and groups"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "langgraph",
+    "langchain-google-genai",
+    "psycopg[binary]",
+    "pgvector",
+    "python-dotenv",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+markers = ["integration: needs network (Neon, Gemini); run with: pytest -m integration"]
+addopts = "-m 'not integration'"

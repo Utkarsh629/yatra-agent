@@ -1,0 +1,282 @@
+# Yatra Agent — Design Document
+
+Dec 1, 2026 · Utkarsh Raj
+
+## Overview
+
+Yatra Agent is a multi-agent travel planner for Indian families and groups: it helps them pick a destination that fits their budget and season, then builds a day-by-day itinerary that respects everyone's needs. It is a resume project for AI Engineer and FDE roles, built solo in 4 days on free tiers, used by the author and 4–5 friends.
+
+**Persona:** a family or friend group (2–8 people) travelling together, with mixed needs: seniors who can't walk much, kids, veg-only eaters, a shared budget.
+
+**What v1 does**
+
+- **Discovery:** "We want a hill station in December, ₹60k for 4 people" → 3–4 matching destinations with reasons.
+- **Planning:** a day-by-day itinerary with transport (trains + flights), timings, per-head costs and which member each activity suits.
+- **Self-correction:** a critic checks every plan against the constraints and sends it back for fixes.
+- **Clarification:** asks one question when key details (days, budget, group) are missing.
+
+**What v1 does not do:** booking, payments, live seat availability, hotels inventory, maps.
+
+**Success criteria (Day 4)**
+
+- Deployed and usable via a public link, with a no-login sample trip.
+- Eval suite of 15 trips with a measured pass rate, compared against a single-prompt baseline.
+- README with architecture diagram, demo video and honest resume bullets.
+
+## Requirements
+
+**Functional**
+
+| ID | Requirement | Priority |
+| --- | --- | --- |
+| F1 | Extract trip details from free text, including Hinglish ("Goa jaana hai 4 din, budget 30k") | Must |
+| F2 | Ask one clarifying question when days, budget or group size is missing | Must |
+| F3 | Discovery: suggest 3–4 destinations matching type, month, budget and origin, with reasons | Must |
+| F4 | Hand off from a chosen destination straight into planning in the same chat | Must |
+| F5 | Capture group members and their needs (age group, diet, mobility) | Must |
+| F6 | Show train and flight options with approximate prices, each labeled live / cached / estimated, plus a "check live price" link | Must |
+| F7 | Generate a day-by-day plan: activities, times, local travel, per-head cost, which member each activity suits | Must |
+| F8 | Validate every plan (budget, days, pacing, overlaps, every member served) and auto-fix up to 2 times | Must |
+| F9 | Refine by chat ("make day 3 more relaxed") | Should |
+| F10 | Save trips per user and list them | Should |
+| F11 | Stream agent progress steps live to the UI | Should |
+| F12 | No-login sample trip for recruiters | Must |
+
+**Non-functional**
+
+| Area | Requirement |
+| --- | --- |
+| Cost | Runs entirely on free tiers; about 6–9 LLM calls per planned trip |
+| Resilience | Gemini rate-limit errors fall back to Groq automatically; a failed data provider never crashes a plan |
+| Latency | First streamed step under 3 s; full plan under 45 s (backend already awake) |
+| Access | Shared access code + name; 15 plans per name per day |
+| Honesty | Every price shows its source; no fake "live" data |
+| Config | Model names, keys and access code in `.env`, never in code or GitHub |
+| Debuggability | Every run traced in LangSmith |
+| Privacy | Users told not to enter personal details (free-tier prompts may be used by the provider) |
+
+## Architecture
+
+A LangGraph graph controls the flow in code; only the Discovery and Planner nodes are autonomous, tool-using agents, and a critic loop sends weak plans back for fixes.
+
+```mermaid
+flowchart TD
+    U[User message] --> I[Intake<br/>Flash-Lite extracts trip details]
+    I --> R{Router<br/>plain code}
+    R -- missing details --> C[Clarify<br/>asks one question]
+    R -- no destination --> D[[Discovery agent<br/>pgvector search, ranking]]
+    R -- ready to plan --> P[[Planner agent<br/>train, flight, budget tools]]
+    D -- user picks --> P
+    P -- draft --> K[Critic<br/>code checks + 1 LLM review]
+    K -- retry with fixes, max 2 --> P
+    K -- all checks pass --> F[Final itinerary]
+```
+
+| Node | Type | Model | Job |
+| --- | --- | --- | --- |
+| Intake | Single LLM call | Flash-Lite | Turn the message into a `TripRequest` (structured output) |
+| Router | Plain code | — | Missing details → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
+| Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question |
+| Discovery | Agent (tool loop) | Flash | Tools: search destinations (SQL filters + pgvector), season check. Returns 3–4 ranked options |
+| Planner | Agent (tool loop) | Flash | Tools: search trains, search flights, cost calculator. Returns an `Itinerary` |
+| Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage; LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
+
+Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later.
+
+## Tech stack and decision log
+
+| # | Decision | Choice | Rejected | Why |
+| --- | --- | --- | --- | --- |
+| 1 | Architecture | Graph backbone + 2 tool-using agents + code critic | Single agent; fully autonomous multi-agent | Predictable flow and capped retries, ~6–9 LLM calls per trip, still real agent behaviour |
+| 2 | Routing | Code router (if/else on trip state) | LLM supervisor | Routing is deterministic once intake extracts fields; supervisor = extra call + failure point. Future scope |
+| 3 | Framework | LangGraph | CrewAI, Google ADK, no framework | Maps 1:1 to the graph; loops, state, Postgres checkpointer built in |
+| 4 | LLMs | Gemini Flash (agents), Flash-Lite (intake), Groq fallback | One model only | Best free tool-calling; per-task model choice stretches quota; fallback survives 429s |
+| 5 | Embeddings | Gemini embeddings | Local sentence-transformers | ~50 docs embedded once; local model too heavy for free server RAM |
+| 6 | Travel data | Static routes and fares + price estimates, labeled by source | Live APIs | No reliable free Indian rail API; Amadeus self-service closed July 2026; no booking needed |
+| 7 | Database | PostgreSQL + pgvector on Neon | MongoDB Atlas, SQLite | One store for trips, checkpoints and vectors; Neon wakes automatically |
+| 8 | Backend | FastAPI + SSE streaming | Flask, Spring Boot | Same Python codebase as agents; async streaming of agent steps |
+| 9 | Frontend | React (Vite) | Streamlit, Next.js | Already known; looks like a product, not a prototype |
+| 10 | Auth | Access code + name, daily limit, sample trip | Real login (Clerk, JWT) | Same protection for 5 users at a fraction of the work. Future scope |
+| 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
+| 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
+
+## Data design
+
+Travel data is split by how often it changes: stable data is stored, volatile data (seat availability, exact fares) is estimated and linked out.
+
+| Data | Source in v1 | Label shown |
+| --- | --- | --- |
+| Train routes and schedules | `data/train_routes.json`, ~20 popular routes | — |
+| Train fares | Fare per class in the same file | estimated |
+| Train seat availability | Not shown; "Check on IRCTC" link | — |
+| Flight routes | `data/flight_routes.json` | — |
+| Flight prices | Typical fare range per route; Duffel sandbox optional for demo | estimated |
+| Destinations | `data/destinations.json`, ~50 entries, loaded into Postgres | — |
+
+Each data source sits behind one interface (`TransportProvider.search(origin, destination, date)`) with a fallback chain, so a live provider can be added later without touching agent code.
+
+**Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, family_notes, description (embedded).
+
+**Database tables (Neon Postgres)**
+
+```sql
+CREATE EXTENSION vector;
+
+CREATE TABLE destinations (
+  id SERIAL PRIMARY KEY,
+  name TEXT, state TEXT, type TEXT,
+  best_months TEXT[], avoid_months TEXT[],
+  cost_per_day_inr INT,
+  nearest_airport TEXT, nearest_station TEXT,
+  family_notes TEXT, description TEXT,
+  embedding vector(768)
+);
+
+CREATE TABLE trips (
+  id UUID PRIMARY KEY,
+  user_name TEXT, thread_id TEXT,
+  request JSONB, itinerary JSONB,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE usage (
+  user_name TEXT, day DATE, plans INT DEFAULT 0,
+  PRIMARY KEY (user_name, day)
+);
+
+CREATE TABLE eval_runs (
+  id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ DEFAULT now(),
+  version TEXT, mode TEXT,          -- 'agent' or 'baseline'
+  pass_rate REAL, avg_retries REAL,
+  avg_llm_calls REAL, avg_latency_ms INT
+);
+-- LangGraph checkpoint tables are created by PostgresSaver.setup()
+```
+
+Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding <=> query_embedding LIMIT 8`, then the Discovery agent ranks the shortlist.
+
+**Graph state (`TripState`)**
+
+| Field | Holds |
+| --- | --- |
+| messages | Chat history |
+| request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget, trip type, pace, transport preference |
+| route | Next step: clarify / discover / plan |
+| candidates | Discovery shortlist |
+| itinerary | `Itinerary`: transport to and back, days → activities, stay estimate, assumptions |
+| critique | Problems found by the critic |
+| attempts | Planner retries so far (max 2) |
+
+## API, frontend, auth and deployment
+
+**API (FastAPI)**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | /api/session | Check access code, register name, return session token |
+| POST | /api/chat | Send a message (thread_id); streams steps + final reply via SSE |
+| GET | /api/trips | List the user's saved trips |
+| GET | /api/trips/{id} | One saved itinerary |
+| GET | /api/health | Used by the UI to detect and wake a sleeping backend |
+
+SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question` (clarification), `candidates` (discovery results), `itinerary` (final plan), `error`.
+
+**Frontend (React + Vite)**
+
+- Left: chat panel with a live agent-steps feed.
+- Right: itinerary panel — day cards, transport options, cost summary per head and total, price-source labels, "check live price" links.
+- Saved trips list; "View sample trip" button on the landing screen (static JSON in the frontend, no backend call).
+- "Waking up the server (~30 s)" banner while /api/health is pending.
+- Out of scope for v1: maps, images, themes.
+
+**Auth and quota**
+
+- Shared access code (from `.env`) + a name; the backend issues a simple signed session token.
+- `usage` table enforces 15 plans per name per day.
+- Sample trip needs no code, so recruiters can see the output instantly.
+
+**Deployment**
+
+| Part | Host | Note |
+| --- | --- | --- |
+| Frontend | Vercel | Auto-deploy from GitHub |
+| Backend | Render (free) | Sleeps after ~15 min idle; UI handles the wake-up |
+| Database | Neon (free) | Wakes automatically on first query |
+| Secrets | Render and Vercel env vars; `.env.example` in the repo | Never commit real keys or the access code |
+
+## Observability and evaluation
+
+**Tracing:** set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT` (current LangSmith docs: agent addressing replaces `LANGSMITH_PROJECT`); every graph run, LLM call and tool call is traced with tokens and latency.
+
+**Eval set (`evals/trips.json`, 15 cases)**
+
+| Case type | Example | Count |
+| --- | --- | --- |
+| Family with seniors | 3 generations, "Dad can't walk much", Shimla, 5 days | 3 |
+| Tight budget | 4 friends, ₹15k total, Goa, 3 days | 2 |
+| Undecided destination | "Hill station in December, ₹60k for 4" | 3 |
+| Train only / flight only | Transport preference forced | 2 |
+| Season trap | Kerala backwaters in peak monsoon | 2 |
+| Impossible request | ₹5k for 6 people, 7 days in Ladakh — agent should push back | 1 |
+| Hinglish input | "Ooty jaana hai 4 din, 2 bachhe, budget 40k" | 2 |
+
+**Metrics per run:** constraint pass rate; average critic retries; average LLM calls, latency and tokens per trip; push-back correctness on impossible requests.
+
+**Baseline:** the same 15 trips through one prompt ("plan this trip"), scored with the same checks. Resume line: "critic loop raised constraint pass rate from X% to Y% vs single-prompt baseline" — real numbers only.
+
+**Quota rules for evals:** LLM response cache on during development; run the full suite at most 2–3 times; LLM-as-judge scoring is future scope.
+
+## Build plan, risks and future scope
+
+**Day 1 — Foundation and discovery**
+
+- [ ] Repo, `.env.example`, Neon database, pgvector, tables
+- [ ] Destinations dataset (~50, spot-checked) + embeddings loaded
+- [ ] LangGraph skeleton: Intake → Router → Clarify / Discovery / Planner → Critic
+- [ ] Intake (Flash-Lite) and Discovery agent working in the terminal
+- [ ] LangSmith tracing on; draft resume bullets
+
+**Day 2 — Planning and self-correction**
+
+- [ ] Train and flight data files + provider interface with fallback
+- [ ] Planner agent with tools (transport search, budget calculator)
+- [ ] Critic: code checks + one LLM review; retry loop capped at 2
+- [ ] Group needs handled; Groq fallback tested; Postgres checkpointer
+
+**Day 3 — API, UI, deploy**
+
+- [ ] FastAPI endpoints + SSE streaming, access code, daily limit
+- [ ] React chat + itinerary panel + saved trips + sample trip
+- [ ] Deploy to Vercel, Render, Neon; test with friends
+
+**Day 4 — Evals and presentation**
+
+- [ ] 15 eval trips + baseline; record numbers in `eval_runs`
+- [ ] README: architecture diagram, decisions, numbers, future scope
+- [ ] 60-second demo video; final resume bullets with real numbers
+
+**Risks**
+
+| Risk | Fallback |
+| --- | --- |
+| Gemini free-tier limits hit during build or demo | Response cache, Groq fallback, Flash-Lite for simple steps |
+| LangGraph learning curve eats Day 1 | Start from the official agent and checkpointer examples; keep nodes small |
+| Day 3 UI runs late | Ship a minimal chat page first; itinerary cards second |
+| Render cold start in a live interview | Sample trip in frontend; open the app 1 minute before the call |
+| Destination facts wrong | Spot-check every entry; label costs as estimates |
+
+**Future scope**
+
+- LLM supervisor for multi-intent requests and more agents (hotels, visas)
+- Live fares and availability providers behind the same interface
+- Mid-trip replanning ("train delayed 3 hours, fix today")
+- Tools exposed as MCP servers
+- Real authentication; LLM-as-judge quality evals; maps view
+
+**Interview talking points**
+
+1. Why a graph with two agents instead of a fully autonomous system: control, cost, evals.
+2. When not to use an LLM: routing and validation are plain code.
+3. Handling unreliable data: provider interface, fallback, price-source labels.
+4. Measured improvement: critic loop vs single-prompt baseline.
+5. Working within free-tier limits: per-task models, caching, provider fallback, rate limiting.
