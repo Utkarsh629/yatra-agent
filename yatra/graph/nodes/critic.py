@@ -11,7 +11,7 @@ from yatra.critic import Problem, check_itinerary, fail, warn
 from yatra.graph.nodes.planner import MAX_FIX_ATTEMPTS, find_destination, format_itinerary
 from yatra.graph.state import TripState
 from yatra.itinerary import Itinerary
-from yatra.llm import get_structured
+from yatra.llm import get_structured, log_failure
 from yatra.models import Destination, TripRequest
 
 logger = logging.getLogger(__name__)
@@ -75,10 +75,10 @@ def review(itinerary: Itinerary, request: TripRequest, destination: Destination)
     ]
     try:
         result = get_structured(REVIEW_MODEL, Review).invoke(prompt)
-    except Exception:
+    except Exception as error:
         # Rate limit on every provider (Groq's tokens-per-minute during retries), or an unusable reply:
         # the code checks already passed, so finish without the review rather than fail the plan.
-        logger.warning("Sense review failed; continuing without it", exc_info=True)
+        log_failure(logger, "Sense review failed; continuing without it", error)
         return [warn("review", "The sense check was unavailable this time.")]
     return [to_problem(finding, itinerary) for finding in result.findings]
 

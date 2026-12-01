@@ -13,6 +13,7 @@ from urllib.parse import quote
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
+from yatra.llm import log_failure
 from yatra.models import Destination, destinations_by_name
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,16 @@ class LastMile(BaseModel):
     km: int
     fare_per_person_inr: int
     hours: float
+
+
+# Departure hours, shared by the Critic (day-1 timing) and the Planner (what it is told): only curated
+# trains have a slot, so every other departure is an assumption, and is labeled as one.
+SLOT_DEPARTURE_HOUR = {"morning": 7, "evening": 18, "overnight": 22}
+NO_SLOT_DEPARTURE_HOUR = 8  # flights and short estimated trains
+LONG_JOURNEY_HOURS = 8  # a no-slot journey (incl. road) longer than this is assumed overnight
+OVERNIGHT_DEPARTURE_HOUR = 21
+SETTLE_IN_HOURS = 1
+MID_MORNING_MINUTES = 10 * 60  # earliest day-1 start after an overnight journey (10:00)
 
 
 class TransportOption(BaseModel):
@@ -307,8 +318,8 @@ def search_transport(
     for provider in providers or default_providers():
         try:
             options = provider.search(mode, city, destination)
-        except Exception:
-            logger.warning("Transport provider %s failed", type(provider).__name__, exc_info=True)
+        except Exception as error:
+            log_failure(logger, f"Transport provider {type(provider).__name__} failed", error)
             continue
         if options:
             if options[0].source == "distance_estimate":
@@ -343,14 +354,62 @@ def run_search(mode: Mode, origin: str, destination: str) -> tuple[str, Transpor
     return json.dumps(content, ensure_ascii=False, separators=(",", ":")), result
 
 
+def journey_hours(option: TransportOption) -> float:
+    """Door to door: the train or flight plus the road leg to the destination town."""
+    return option.hours + (option.last_mile.hours if option.last_mile else 0)
+
+
+def departure_hour(option: TransportOption) -> int:
+    if option.slot is not None:
+        return SLOT_DEPARTURE_HOUR[option.slot]
+    if journey_hours(option) > LONG_JOURNEY_HOURS:
+        return OVERNIGHT_DEPARTURE_HOUR  # a 12 h daytime departure would arrive at night
+    return NO_SLOT_DEPARTURE_HOUR
+
+
+def assumed_departure(option: TransportOption) -> str | None:
+    """Label for a departure time we assumed; None when the option has a real slot."""
+    if option.slot is not None:
+        return None
+    hour = departure_hour(option)
+    when = "overnight" if hour == OVERNIGHT_DEPARTURE_HOUR else "in the morning"
+    return f"{when} (assumed {hour:02d}:00)"
+
+
+def clock(total_minutes: float) -> str:
+    total = round(total_minutes)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def journey_end(leg: TransportOption) -> tuple[int, float]:
+    """(days after departure, arrival time in minutes after midnight), from the shared departure hours."""
+    days_later, arrival_hours = divmod(departure_hour(leg) + journey_hours(leg), 24)  # divmod: (quotient, remainder)
+    return int(days_later), arrival_hours * 60
+
+
+def day_one_start(leg: TransportOption) -> tuple[bool, float, float]:
+    """(overnight?, arrival, earliest day-1 start), times in minutes after midnight. The Critic checks
+    day 1 against these and the Planner is told the same earliest start, so the two always agree."""
+    days_later, arrival = journey_end(leg)
+    overnight = days_later > 0
+    earliest = arrival + SETTLE_IN_HOURS * 60
+    if overnight:
+        earliest = max(earliest, MID_MORNING_MINUTES)
+    return overnight, arrival, earliest
+
+
 def for_model(option: TransportOption) -> dict:
     """Only what the Planner needs to choose an option and time day 1. The link, the source and the
     exact last-mile fare are for code and the user; the model sees the fare only to prefer cheaper ones."""
     fare = str(option.fare_min_inr) if option.fare_min_inr == option.fare_max_inr else f"{option.fare_min_inr}-{option.fare_max_inr}"
     compact = {"id": option.id, "name": option.name, "class": option.travel_class, "to": option.to_hub,
-               "departs": option.slot, "hours": option.hours, "fare_inr": fare}
+               "departs": option.slot or assumed_departure(option), "hours": option.hours, "fare_inr": fare}
     if option.last_mile:
         compact["then_road_hours"] = option.last_mile.hours
+    overnight, _, earliest = day_one_start(option)
+    compact["day1_starts_from"] = clock(earliest)
+    if overnight:
+        compact["overnight"] = True
     return {key: value for key, value in compact.items() if value is not None}  # drop unknowns
 
 

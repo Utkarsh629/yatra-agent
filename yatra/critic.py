@@ -6,17 +6,12 @@ from typing import Literal
 from pydantic import BaseModel
 
 from yatra.itinerary import (
-    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, trip_cost,
+    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, light_day_limit,
+    trip_cost,
 )
 from yatra.models import Destination, TripRequest
 from yatra.tools.destinations import DEFAULT_DAYS
-from yatra.tools.transport import TransportOption
-
-# Departure times are assumptions (only curated trains have a slot), so checks built on them warn.
-SLOT_DEPARTURE_HOUR = {"morning": 7, "evening": 18, "overnight": 22}
-NO_SLOT_DEPARTURE_HOUR = 8  # flights and estimated trains
-SETTLE_IN_HOURS = 1
-MID_MORNING = "10:00"  # earliest day-1 start after an overnight journey
+from yatra.tools.transport import TransportOption, clock, day_one_start
 
 
 class Problem(BaseModel):
@@ -37,11 +32,6 @@ def warn(check: str, message: str) -> Problem:
 def minutes(clock: str) -> int:
     hours, mins = clock.split(":")
     return int(hours) * 60 + int(mins)
-
-
-def clock(total_minutes: float) -> str:
-    total = round(total_minutes)
-    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 # ---- the checks ----
@@ -181,27 +171,15 @@ def check_mobility(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
     return problems
 
 
-def journey_end(leg: TransportOption) -> tuple[int, float]:
-    """(days after departure, arrival time in minutes after midnight). Uses an assumed departure hour."""
-    depart_hour = SLOT_DEPARTURE_HOUR.get(leg.slot, NO_SLOT_DEPARTURE_HOUR)
-    road_hours = leg.last_mile.hours if leg.last_mile else 0
-    days_later, arrival_hours = divmod(depart_hour + leg.hours + road_hours, 24)  # divmod: (quotient, remainder)
-    return int(days_later), arrival_hours * 60
-
-
 def check_arrival_day(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
     if itinerary.outbound is None or not itinerary.days:
         return []  # no journey to time
     day_one = itinerary.days[0]
-    days_later, arrival = journey_end(itinerary.outbound)
-    overnight = days_later > 0
-    settled = arrival + SETTLE_IN_HOURS * 60
-    if overnight:
-        settled = max(settled, minutes(MID_MORNING))
+    overnight, arrival, settled = day_one_start(itinerary.outbound)
 
     problems = []
     # With a known departure slot the journey's end is close to a fact; without one (flights,
-    # estimated trains) it rests on the assumed 08:00 departure, so it only warns.
+    # estimated trains) it rests on an assumed departure hour (departure_hour), so it only warns.
     still_travelling = fail if itinerary.outbound.slot is not None else warn
     for a in day_one.activities:
         if minutes(a.start) < arrival:
@@ -213,7 +191,7 @@ def check_arrival_day(itinerary: Itinerary, request: TripRequest) -> list[Proble
                 f"Day 1: '{a.title}' starts at {a.start}, soon after an assumed arrival around {clock(arrival)}."
             )))
     pace = request.pace or DEFAULT_PACE
-    light_limit = MAX_ACTIVITIES_PER_DAY[pace] - 1
+    light_limit = light_day_limit(pace)
     if overnight and len(day_one.activities) > light_limit:
         problems.append(warn("arrival_day", (
             f"Day 1 follows an overnight journey but has {len(day_one.activities)} activities; "

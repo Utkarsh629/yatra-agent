@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolCal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
-from yatra.llm import FALLBACK_ERRORS, is_bad_generation, structured
+from yatra.llm import FALLBACK_ERRORS, is_bad_generation, log_failure, structured
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def run_tool_call(tools_by_name: dict[str, BaseTool], call: ToolCall) -> ToolMes
     try:
         return tool.invoke(call)  # given a whole ToolCall, a LangChain tool returns a ToolMessage
     except Exception as error:  # bad arguments (ValidationError), database down, ...
-        logger.warning("Tool %s failed", call["name"], exc_info=True)
+        log_failure(logger, f"Tool {call['name']} failed", error)
         return ToolMessage(f"Tool error: {error}", tool_call_id=call["id"], status="error")
 
 
@@ -86,8 +86,8 @@ def run_agent_to_schema[S: BaseModel](
     except Exception as error:
         if not is_bad_generation(error):
             raise  # rate limits etc. reach run_with_fallback, which restarts on the next provider
-        # exc_info: log the provider's error text too, or a failed run can't be diagnosed afterwards
-        logger.warning("%s final answer unusable after %d attempts", schema.__name__, FINAL_ATTEMPTS, exc_info=True)
+        # The error's first line is logged; LOG_LEVEL=DEBUG shows the full provider text to diagnose it.
+        log_failure(logger, f"{schema.__name__} final answer unusable after {FINAL_ATTEMPTS} attempts", error)
         return conversation, None
 
 
@@ -101,8 +101,8 @@ def run_with_fallback[T](models: dict[str, BaseChatModel], run: Callable[[str, B
     for attempt, (provider, llm) in enumerate(providers, start=1):
         try:
             return run(provider, llm)
-        except FALLBACK_ERRORS:
+        except FALLBACK_ERRORS as error:
             if attempt == len(providers):
                 raise  # no provider left
-            logger.warning("Agent run on %s failed; restarting on the next provider", provider, exc_info=True)
+            log_failure(logger, f"Agent run on {provider} failed; restarting on the next provider", error)
     raise AssertionError("unreachable: the loop returns or raises")

@@ -1,10 +1,17 @@
 """Wires the nodes into a LangGraph graph."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import psycopg
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from psycopg.rows import dict_row
 
+from yatra.config import require
 from yatra.critic import Problem
 from yatra.graph.nodes.clarify import clarify
 from yatra.graph.nodes.critic import after_critic, critic, finalize
@@ -24,6 +31,20 @@ CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
     TripRequest, Member, Candidate,
     Itinerary, DayPlan, Activity, TripCost, TransportOption, LastMile, Problem,
 ])
+
+
+@contextmanager  # turns this generator into a `with` block: code after `yield` runs on exit
+def postgres_checkpointer() -> Iterator[PostgresSaver]:
+    """A Neon-backed checkpointer using CHECKPOINT_SERDE. PostgresSaver.from_conn_string() takes no
+    serde, so the connection is opened here with the settings the saver needs (the same ones
+    LangGraph's own pool sets): autocommit (setup() creates indexes outside a transaction),
+    prepare_threshold=0 (Neon's pooler can't keep prepared statements), dict rows (the saver reads by name)."""
+    with psycopg.connect(
+        require("DATABASE_URL"), autocommit=True, prepare_threshold=0, row_factory=dict_row,
+    ) as conn:
+        saver = PostgresSaver(conn, serde=CHECKPOINT_SERDE)
+        saver.setup()  # creates or migrates the checkpoint tables; safe to re-run
+        yield saver
 
 
 def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:

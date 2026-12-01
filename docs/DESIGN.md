@@ -81,11 +81,11 @@ flowchart TD
 | Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
 | Discovery | Agent (tool loop, max 3 tool calls) | Flash | Tool: search destinations (SQL filters incl. season + pgvector; no separate season tool, the SQL already excludes avoid-months and ranks best-months first). Returns 3–4 ranked options with reasons. Code then drops any pick not returned by the tool, off-season or over budget |
 | Planner | Agent (tool loop, max 4 tool calls) | Flash | Tools by transport preference: train → search trains, flight → search flights, any → both, no origin → none (both legs unpriced, labeled). Day 1 = arrival day, last day = departure day, both counted in `days`; day 1 starts after arrival (overnight → mid-morning, lighter day); last day ends by 16:00 (return departure time unknown, labeled). Missing days → 4, missing pace → moderate, both labeled. Prompt rules: travel to and from the destination is not an activity (getting to a day-trip spot is part of that activity); at most `MAX_ACTIVITIES_PER_DAY[pace]` activities a day (relaxed 3, moderate 4, packed 6; the Critic checks the same constant); meals, hotel check-in and rest are not listed as activities; use only option ids that appear in the tool results. Unknown destination → close matches, no LLM call. Returns a `PlannerDraft` (no money); code attaches the real options and computes the cost into an `Itinerary` |
-| Critic | Code + 1 LLM call | Flash-Lite | Code checks (`yatra/critic.py`), each returning problems marked **fail** or **warn**. Principle: fail on facts and our own rules, warn on assumptions. Fails: transport leg missing while saved options exist (invalid or no id; the message lists the valid ids); budget over (fixable: cheaper option) or **unfixable** when even the cheapest saved option both ways plus ground cost exceeds it; day count / numbering; overlapping activities; more than `MAX_ACTIVITIES_PER_DAY[pace]` activities (everything listed counts); last-day activity after 16:00; a day-1 activity starting before the journey ends, when the outbound leg has a known departure slot (curated trains); a listed member with nothing on a day that has activities (empty `suits` = everyone; labels match case-insensitively; an empty day, e.g. after a late arrival, is skipped: the arrival and last-day checks own it); a `hard` activity that includes a limited-mobility member. Warns: leg unpriced with no options (no data); budget inside the fare range; a day-1 activity starting before the journey ends when the leg has no slot (flights, estimated trains: the end time rests on the assumed 08:00 departure); day 1 too soon after an assumed arrival (departure hour assumed: morning 07:00, evening 18:00, overnight 22:00, no slot 08:00; +1 h to settle in; after an overnight journey no earlier than 10:00) or not lighter (max − 1 activities) after an overnight journey; a `moderate` activity that includes a limited-mobility member (effort is the LLM's own label). Diet has no code check (`Activity` has no meals): the Planner prompt asks for veg/Jain food notes and no food activity a member can't join, and the LLM review flags one. LLM review (Flash-Lite, `get_structured` per-call fallback) runs only when the code checks have no fails, and reports only clear mistakes: wrong for the season, unsuitable for a listed member, a place not in or near the destination, travel that can't work. A finding that names a real day and activity is a fixable fail; a vague one (no day, or an activity not in the plan) is a warning. A failed review call becomes a warning; the plan still finishes. Max 2 fix calls for fixable fails; unfixable fails skip retries. The best attempt (fewest fails) is kept, since a fix can make things worse |
+| Critic | Code + 1 LLM call | Flash-Lite | Code checks (`yatra/critic.py`), each returning problems marked **fail** or **warn**. Principle: fail on facts and our own rules, warn on assumptions. Fails: transport leg missing while saved options exist (invalid or no id; the message lists the valid ids); budget over (fixable: cheaper option) or **unfixable** when even the cheapest saved option both ways plus ground cost exceeds it; day count / numbering; overlapping activities; more than `MAX_ACTIVITIES_PER_DAY[pace]` activities (everything listed counts); last-day activity after 16:00; a day-1 activity starting before the journey ends, when the outbound leg has a known departure slot (curated trains); a listed member with nothing on a day that has activities (empty `suits` = everyone; labels match case-insensitively; an empty day, e.g. after a late arrival, is skipped: the arrival and last-day checks own it); a `hard` activity that includes a limited-mobility member. Warns: leg unpriced with no options (no data); budget inside the fare range; a day-1 activity starting before the journey ends when the leg has no slot (flights, estimated trains: the end time rests on the assumed 08:00 departure); day 1 too soon after an assumed arrival (departure hour assumed: morning 07:00, evening 18:00, overnight 22:00, no slot 08:00, or overnight 21:00 when a no-slot journey including the road leg is over 8 h; the same hours, from `departure_hour()` in `yatra/tools/transport.py`, are given to the Planner and shown in the reply, labeled as assumed; the Planner is also told the resulting numbers, computed by the same code the Critic uses (`day_one_start()`, `light_day_limit()`): each option it sees carries `day1_starts_from` and `overnight`, and the rules state the light day-1 limit; +1 h to settle in; after an overnight journey no earlier than 10:00) or not lighter (max − 1 activities) after an overnight journey; a `moderate` activity that includes a limited-mobility member (effort is the LLM's own label). Diet has no code check (`Activity` has no meals): the Planner prompt asks for veg/Jain food notes and no food activity a member can't join, and the LLM review flags one. LLM review (Flash-Lite, `get_structured` per-call fallback) runs only when the code checks have no fails, and reports only clear mistakes: wrong for the season, unsuitable for a listed member, a place not in or near the destination, travel that can't work. A finding that names a real day and activity is a fixable fail; a vague one (no day, or an activity not in the plan) is a warning. A failed review call becomes a warning; the plan still finishes. Max 2 fix calls for fixable fails; unfixable fails skip retries. The best attempt (fewest fails) is kept, since a fix can make things worse |
 | Fix call (`planner_fix`) | Single LLM call (structured) | Flash | Gets the current draft, the fail messages and every transport option saved from the Planner's search; returns a corrected `PlannerDraft`. No tool loop; options are attached by id from the same saved list. Per-call fallback (the prompt is our own text). Shares the Planner's rules text. If the call fails, the current plan is finalized with its problems listed |
 | Finalize | Plain code | — | Writes the one reply per plan from the best attempt. An unfixable budget comes first ("This trip can't fit your budget", the minimum cost, what to change), then the plan under "If you can stretch the budget:". Open fails and warnings are listed under "Please check:" |
 
-Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later.
+Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later. `postgres_checkpointer()` builds `PostgresSaver(conn, serde=CHECKPOINT_SERDE)` by hand, because `from_conn_string()` takes no serializer and the allowlist must apply to every load; the connection uses the settings LangGraph's pool sets (autocommit, `prepare_threshold=0` for Neon's pooler, dict rows). `setup()` runs on each start (safe to re-run) and works on Neon's pooled URL. One connection for the terminal chat; Day 3's FastAPI moves to a pool.
 
 ## Tech stack and decision log
 
@@ -179,7 +179,7 @@ CREATE TABLE eval_runs (
   pass_rate REAL, avg_retries REAL,
   avg_llm_calls REAL, avg_latency_ms INT
 );
--- LangGraph checkpoint tables are created by PostgresSaver.setup()
+-- LangGraph checkpoint tables are created by PostgresSaver.setup(), run by postgres_checkpointer() (yatra/graph/build.py)
 ```
 
 Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding <=> query_embedding LIMIT 8`, then the Discovery agent ranks the shortlist. Any filter left empty is skipped.
@@ -268,21 +268,21 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 
 **Day 1 — Foundation and discovery**
 
-- [ ] Repo, `.env.example`, Neon database, pgvector, tables
+- [x] Repo, `.env.example`, Neon database, pgvector, tables
 - [ ] Destinations dataset (15, spot-checked) + embeddings loaded
-- [ ] LangGraph skeleton: Intake → Router → Clarify / Discovery / Planner → Critic
-- [ ] Intake (Flash-Lite) and Discovery agent working in the terminal
+- [x] LangGraph skeleton: Intake → Router → Clarify / Discovery / Planner → Critic
+- [x] Intake (Flash-Lite) and Discovery agent working in the terminal
 - [ ] LangSmith tracing on; draft resume bullets
-- [ ] Groq fallback (brought forward from Day 2): Intake, Clarify, Discovery
+- [x] Groq fallback (brought forward from Day 2): Intake, Clarify, Discovery
 
 **Day 2 — Planning and self-correction**
 
 - [ ] Grow destinations to ~30 (spot-checked) and re-load embeddings
-- [ ] Train and flight data files + provider interface with fallback
-- [ ] Planner agent with tools (transport search, budget calculator)
-- [ ] Critic: code checks + one LLM review; retry loop capped at 2
+- [x] Train and flight data files + provider interface with fallback
+- [x] Planner agent with tools (transport search; money in plain code, decision 16)
+- [x] Critic: code checks + one LLM review; retry loop capped at 2
 - [x] Group needs handled (member coverage, mobility, diet)
-- [ ] Postgres checkpointer
+- [x] Postgres checkpointer
 
 **Day 3 — API, UI, deploy**
 
@@ -313,6 +313,7 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 - Mid-trip replanning ("train delayed 3 hours, fix today")
 - Tools exposed as MCP servers
 - Real authentication; LLM-as-judge quality evals; maps view
+- Travel time between activities isn't modelled or checked: only overlaps are, so two far-apart places back to back pass the Critic (only the LLM review may catch it)
 
 **Interview talking points**
 

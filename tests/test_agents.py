@@ -111,6 +111,20 @@ def test_fallback_restarts_on_next_provider():
     assert seen == ["gemini", "groq"]
 
 
+def test_fallback_logs_one_warning_line_and_traceback_only_at_debug(caplog):
+    def run(provider, llm):
+        if provider == "gemini":
+            raise ModelRateLimitError("429 quota exceeded\n...long provider details...")
+        return "ok"
+
+    caplog.set_level("DEBUG", logger="yatra.agents")
+    run_with_fallback({"gemini": None, "groq": None}, run)
+    warning = next(r for r in caplog.records if r.levelname == "WARNING")
+    assert warning.exc_info is None and "\n" not in warning.getMessage()
+    assert "ModelRateLimitError: 429 quota exceeded" in warning.getMessage()
+    assert any(r.levelname == "DEBUG" and r.exc_info for r in caplog.records)
+
+
 def test_fallback_surfaces_other_errors_at_once():
     seen = []
 

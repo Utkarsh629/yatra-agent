@@ -11,12 +11,14 @@ from yatra.agents import FINAL_ATTEMPTS, run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
 from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
+    light_day_limit,
 )
-from yatra.llm import get_models, get_structured, is_bad_generation
+from yatra.llm import get_models, get_structured, is_bad_generation, log_failure
 from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportOption, TransportResult, for_model, search_flights_tool, search_trains_tool,
+    TransportOption, TransportResult, assumed_departure, flights_url, for_model, search_flights_tool,
+    search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,17 +40,17 @@ The rules still apply:
 
 # Shared by the Planner and planner_fix, so the two can never drift apart.
 RULES = """- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
-- Day 1 starts after arrival (journey hours plus any road hours). After an overnight journey,
-  start mid-morning and keep day 1 light.
+- Day 1 starts no earlier than the chosen outbound option's "day1_starts_from" time (arrival plus
+  time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
 - On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
 - Travel to and from the destination is not an activity; plan only time at the destination.
   Getting to a day-trip spot counts as part of that activity's time.
 - Pace "{pace}": at most {max_activities} activities a day.
   Don't list meals, hotel check-in or rest as activities.
 - Times are 24-hour HH:MM, and activities on one day never overlap.
-- If members are listed, every day has something for each of them: put their labels in "suits".
-  Members with limited mobility need easy activities (little walking, no steep steps).
-- If any member is veg or jain, say in notes where they can eat, and plan no food activity they can't join.
+{group_rules}- Never assume ages or needs the user didn't state. Destination notes about seniors or kids
+  apply only if such members are listed.
+- Notes are only tips specific to this trip; don't repeat these rules or say what the plan leaves out.
 - Use the destination notes; suggest only real places in or near {destination}.
 - Choose transport by copying an option id from the search results, for going and for coming back
   (the same id is fine). Use only option ids that appear in the tool results. Prefer options that
@@ -128,17 +130,28 @@ def fare_text(option: TransportOption) -> str:
     return f"₹{option.fare_min_inr:,}–{option.fare_max_inr:,}"
 
 
-def leg_text(label: str, option: TransportOption | None) -> list[str]:
+def leg_text(label: str, option: TransportOption | None, back: bool = False) -> list[str]:
+    """Options are always searched origin -> destination; back=True reads one in reverse (the
+    road leg first, then the train or flight from the hub home)."""
     if option is None:
         return [f"{label}: not priced (no data)."]
     travel_class = f", {option.travel_class}" if option.travel_class else ""
-    departs = f", departs {option.slot}" if option.slot else ""
-    lines = [f"{label}: {option.name}{travel_class}{departs}, about {option.hours:g} h to {option.to_hub}, "
-             f"{fare_text(option)} per person (estimated)."]
-    if option.last_mile:
-        road = option.last_mile
-        lines.append(f"  Then about {road.km} km by road (~{road.hours:g} h, ₹{road.fare_per_person_inr:,} per person, estimated).")
-    lines.append(f"  Check live prices: {option.check_live_url}")
+    departs = f", departs {option.slot or assumed_departure(option)}"
+    route = f"from {option.to_hub} to {option.from_city}" if back else f"to {option.to_hub}"
+    main = (f"{option.name}{travel_class}{departs}, about {option.hours:g} h {route}, "
+            f"{fare_text(option)} per person (estimated).")
+    road = option.last_mile
+    if road is None:
+        lines = [f"{label}: {main}"]
+    else:
+        road_text = f"about {road.km} km by road (~{road.hours:g} h, ₹{road.fare_per_person_inr:,} per person, estimated)"
+        if back:
+            lines = [f"{label}: first {road_text} to {option.to_hub}.", f"  Then {main}"]
+        else:
+            lines = [f"{label}: {main}", f"  Then {road_text}."]
+    # The flights link searches origin -> destination; the IRCTC link has no direction.
+    url = flights_url(option.to_hub, option.from_city) if back and option.mode == "flight" else option.check_live_url
+    lines.append(f"  Check live prices: {url}")
     return lines
 
 
@@ -146,7 +159,7 @@ def format_itinerary(itinerary: Itinerary) -> str:
     cost = itinerary.cost
     lines = [f"{itinerary.destination}: {cost.days}-day plan for {cost.people}\n"]
     lines += leg_text("Getting there", itinerary.outbound)
-    lines += leg_text("Coming back", itinerary.return_trip)
+    lines += leg_text("Coming back", itinerary.return_trip, back=True)
     for day in itinerary.days:
         lines.append(f"\nDay {day.day}: {day.title}")
         for a in day.activities:
@@ -184,9 +197,24 @@ def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, lis
     facts = trip_facts(request, destination, days, pace)
     rules = RULES.format(
         days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
+        light_max=light_day_limit(pace),
+        group_rules=group_rules(request),
         destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )
     return rules, assumptions
+
+
+def group_rules(request: TripRequest) -> str:
+    """Member rules only for needs the user stated: rules about absent members made the model invent them."""
+    if not request.members:
+        return '- No members were described: leave "suits" empty, and don\'t assume any special needs.\n'
+    lines = ['- Every day has something for each member: put their labels in "suits" (empty = everyone).\n']
+    if any(m.mobility == "limited" for m in request.members):
+        lines.append("- Members with limited mobility need easy activities (little walking, no steep steps).\n")
+    if any(m.diet in ("veg", "jain") for m in request.members):
+        lines.append("- Some members are veg or jain: say in notes where they can eat, "
+                     "and plan no food activity they can't join.\n")
+    return "".join(lines)
 
 
 # A new plan starts with an empty critique history (see the Critic node).
@@ -259,10 +287,10 @@ def planner_fix(state: TripState) -> dict:
     )
     try:
         draft = fixer.invoke(prompt)
-    except Exception:
+    except Exception as error:
         # Rate limit on every provider, or still unusable: keep the plan we have. Using up the
         # attempts sends the Critic straight to finalize, which shows the open problems as warnings.
-        logger.warning("planner_fix failed; finalizing with the current plan", exc_info=True)
+        log_failure(logger, "planner_fix failed; finalizing with the current plan", error)
         return {"attempts": MAX_FIX_ATTEMPTS}
     if not draft.days:
         logger.warning("planner_fix returned an empty plan; finalizing with the current plan")

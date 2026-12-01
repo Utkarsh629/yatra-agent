@@ -1,5 +1,6 @@
 """Model factories. Model names always come from .env, never from code."""
 
+import logging
 import os
 from functools import cache
 from typing import Literal
@@ -127,3 +128,12 @@ def document_text(title: str, text: str) -> str:
 
 def query_text(query: str) -> str:
     return f"task: search result | query: {query}"
+
+
+def log_failure(logger: logging.Logger, message: str, error: BaseException) -> None:
+    """One warning line for a handled failure; the traceback only at DEBUG. Provider errors
+    (e.g. Gemini 429s) run to many lines, so only the first line of the error is kept."""
+    lines = str(error).splitlines()
+    first_line = lines[0][:200] if lines else ""
+    logger.warning("%s (%s: %s)", message, type(error).__name__, first_line)
+    logger.debug("Traceback for: %s", message, exc_info=error)

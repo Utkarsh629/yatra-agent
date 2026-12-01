@@ -1,10 +1,10 @@
 import pytest
 
 from yatra.critic import check_arrival_day, check_budget, check_coverage, check_days, check_itinerary, \
-    check_last_day, check_mobility, check_overlaps, check_pace, check_transport, journey_end
+    check_last_day, check_mobility, check_overlaps, check_pace, check_transport
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import Destination, Member, TripRequest
-from yatra.tools.transport import LastMile, TransportOption
+from yatra.tools.transport import LastMile, TransportOption, departure_hour, for_model, journey_end
 
 # Made-up data (not data/), so spot-check edits can't break these tests.
 HILLPUR = Destination(
@@ -133,6 +133,29 @@ def test_journey_end_times():
     assert journey_end(FLIGHT) == (0, 10 * 60)  # 08:00 + 2 h = 10:00 same day
 
 
+# A long journey with no slot (e.g. Bengaluru -> Goa by estimated train, 12.5 h incl. road).
+LONG_ESTIMATED_TRAIN = TransportOption(
+    id="train-est", mode="train", name="Train (estimated)", travel_class="SL", from_city="Bengaluru",
+    to_hub="Goa", hours=11.5, fare_min_inr=500, fare_max_inr=500, source="distance_estimate",
+    check_live_url="https://example.com", last_mile=LastMile(km=40, fare_per_person_inr=200, hours=1),
+)
+
+
+def test_long_journey_without_slot_is_assumed_overnight():
+    assert departure_hour(LONG_ESTIMATED_TRAIN) == 21
+    assert journey_end(LONG_ESTIMATED_TRAIN) == (1, 9.5 * 60)  # 21:00 + 12.5 h = 09:30 next day, not 20:30
+    assert departure_hour(FLIGHT) == 8  # short journeys keep the 08:00 assumption
+    assert for_model(LONG_ESTIMATED_TRAIN)["departs"] == "overnight (assumed 21:00)"  # the Planner is told the same
+
+
+def test_long_journey_without_slot_allows_a_late_morning_day_one():
+    request = TripRequest(days=3, group_size=4)
+    days = [DayPlan(day=1, title="Day 1", activities=[act("11:00", "13:00")]), *easy_days(3)[1:]]
+    plan = itinerary(days=days, outbound="train-est", back="train-est", request=request,
+                     options=[LONG_ESTIMATED_TRAIN])
+    assert check_arrival_day(plan, request) == []  # 08:00 + 12.5 h would have said "still travelling"
+
+
 @pytest.mark.parametrize("start, expected", [
     ("06:00", [("fail", "arrival_day")]),  # still on the road
     ("09:00", [("warn", "arrival_day")]),  # arrived, but before mid-morning after a night journey
@@ -210,3 +233,20 @@ def test_no_members_means_no_group_checks():
 def test_mobility(effort, suits, expected):
     plan = itinerary(days=[day(1, task("Trek", effort=effort, suits=suits))], request=FAMILY)
     assert checks(check_mobility(plan, FAMILY)) == expected
+
+
+# ---- the Planner is told the same day-1 limits the Critic checks ----
+
+@pytest.mark.parametrize("leg, starts_from, overnight", [
+    (TRAIN, "10:00", True),  # arrives 06:30 after an overnight journey: mid-morning
+    (FLIGHT, "11:00", False),  # lands 10:00 + 1 h to settle in
+    (LONG_ESTIMATED_TRAIN, "10:30", True),  # arrives 09:30 (assumed 21:00 departure) + 1 h
+])
+def test_planner_is_told_the_day_one_start_the_critic_checks(leg, starts_from, overnight):
+    shown = for_model(leg)
+    assert shown["day1_starts_from"] == starts_from
+    assert shown.get("overnight", False) == overnight
+    request = TripRequest(days=3, group_size=4)
+    on_time = [DayPlan(day=1, title="Day 1", activities=[act(starts_from, "13:00")]), *easy_days(3)[1:]]
+    plan = itinerary(days=on_time, outbound=leg.id, back=leg.id, request=request, options=[leg])
+    assert check_arrival_day(plan, request) == []  # starting exactly then passes

@@ -39,4 +39,4 @@ CREATE TABLE IF NOT EXISTS eval_runs (
   pass_rate REAL, avg_retries REAL,
   avg_llm_calls REAL, avg_latency_ms INT
 );
--- LangGraph checkpoint tables are created by PostgresSaver.setup() (Day 2)
+-- LangGraph checkpoint tables are created by PostgresSaver.setup(), run by postgres_checkpointer() (yatra/graph/build.py)

@@ -13,3 +13,8 @@ def require(name: str) -> str:
     if not value:
         raise RuntimeError(f"Missing setting {name}. Add it to .env (see .env.example).")
     return value
+
+
+def log_level() -> str:
+    """LOG_LEVEL from .env (default INFO); DEBUG shows the full tracebacks of handled failures."""
+    return os.getenv("LOG_LEVEL", "INFO").upper()

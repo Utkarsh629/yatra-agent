@@ -3,10 +3,12 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
 from yatra.graph.nodes import planner as planner_module
-from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_unchanged, planner, tools_for
+from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, leg_text, plan_setup, plan_unchanged, \
+    planner, tools_for
 from yatra.graph.router import decide_route
 from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft
-from yatra.models import Member, TripRequest
+from yatra.models import Member, TripRequest, destinations_by_name
+from yatra.tools.transport import LastMile, TransportOption, flights_url
 
 SHIMLA_TRIP = TripRequest(
     origin="Delhi", destination="Shimla", days=2, group_size=4, budget_total_inr=60_000, month=12,
@@ -164,3 +166,62 @@ def test_real_plan_delhi_to_shimla(monkeypatch):
     assert itinerary.outbound is not None and itinerary.outbound.source == "curated"  # Kalka Mail
     assert itinerary.cost.total_min_inr > 0
     assert all(a.end <= "16:00" for a in itinerary.days[-1].activities), "last day must end by 16:00"
+
+
+# ---- prompt rules: member rules only for needs the user stated ----
+
+def rules_only(request: TripRequest) -> str:
+    rules, _ = plan_setup(request, destinations_by_name()["goa"])
+    return rules.split("Trip facts")[0].lower()  # the facts hold destination notes, which may say "veg"
+
+
+def test_no_members_means_no_mobility_or_diet_rules():
+    rules = rules_only(TripRequest(origin="Bengaluru", destination="Goa", days=4, group_size=5))
+    assert "mobility" not in rules and "veg" not in rules and "jain" not in rules
+    assert "leave \"suits\" empty" in rules
+
+
+def test_member_rules_follow_the_stated_needs():
+    dad = Member(label="Dad", mobility="limited")
+    rules = rules_only(TripRequest(destination="Goa", members=[dad]))
+    assert "limited mobility" in rules and "veg" not in rules
+    rules = rules_only(TripRequest(destination="Goa", members=[Member(label="Mom", diet="jain")]))
+    assert "veg or jain" in rules and "mobility" not in rules
+
+
+# ---- the return leg reads from the destination back home ----
+
+def test_return_leg_reads_from_destination_to_origin():
+    option = TransportOption(
+        id="t", mode="train", name="Test Express", from_city="Bengaluru", to_hub="Goa", hours=12,
+        fare_min_inr=700, fare_max_inr=700, source="distance_estimate", check_live_url="https://example.com",
+        last_mile=LastMile(km=30, fare_per_person_inr=300, hours=1),
+    )
+    back = leg_text("Coming back", option, back=True)
+    assert back[0] == "Coming back: first about 30 km by road (~1 h, ₹300 per person, estimated) to Goa."
+    assert "about 12 h from Goa to Bengaluru" in back[1]
+    going = leg_text("Getting there", option)
+    assert "about 12 h to Goa" in going[0] and going[1].startswith("  Then about 30 km by road")
+
+
+def test_group_size_only_prompt_assumes_no_ages_or_needs():
+    rules = rules_only(TripRequest(origin="Bengaluru", destination="Goa", days=4, group_size=5))
+    assert "never assume ages or needs" in rules
+    assert "mobility" not in rules and "veg" not in rules and "jain" not in rules
+
+
+def test_return_flight_link_searches_destination_to_origin():
+    flight = TransportOption(
+        id="f", mode="flight", name="Flight", from_city="Bengaluru", to_hub="Goa", hours=1.5,
+        fare_min_inr=3_000, fare_max_inr=6_000, source="distance_estimate",
+        check_live_url=flights_url("Bengaluru", "Goa"),
+    )
+    assert leg_text("Getting there", flight)[-1] == f"  Check live prices: {flights_url('Bengaluru', 'Goa')}"
+    assert leg_text("Coming back", flight, back=True)[-1] == f"  Check live prices: {flights_url('Goa', 'Bengaluru')}"
+
+
+@pytest.mark.parametrize("pace, light_max", [("moderate", 3), ("relaxed", 2), ("packed", 5)])
+def test_prompt_states_the_day_one_limits_as_numbers(pace, light_max):
+    rules = rules_only(TripRequest(destination="Goa", days=4, group_size=4, pace=pace))
+    assert '"day1_starts_from"' in rules  # each option carries its own start time (see test_critic)
+    assert f"day 1 has at most {light_max} activities" in rules

@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from langchain_core.exceptions import ModelRateLimitError, OutputParserException
 from langchain_core.runnables import RunnableLambda
@@ -5,7 +7,7 @@ from langchain_core.runnables import RunnableLambda
 from tests.conftest import FakeLLM, groq_bad_request
 from yatra import llm as llm_module
 from yatra.llm import (
-    document_text, get_llm, get_models, get_structured, is_bad_generation, query_text, structured,
+    document_text, get_llm, get_models, get_structured, is_bad_generation, log_failure, query_text, structured,
 )
 from yatra.models import TripRequest
 
@@ -97,3 +99,16 @@ def test_other_errors_do_not_fall_back(monkeypatch):
     })
     with pytest.raises(ValueError):
         get_llm("lite").invoke("hi")
+
+
+@pytest.mark.parametrize("error, shown", [
+    (RuntimeError("429 quota exceeded\nlong details"), "(RuntimeError: 429 quota exceeded)"),
+    (RuntimeError(""), "(RuntimeError: )"),  # an empty message must not crash the logging
+])
+def test_log_failure_is_one_line_with_traceback_only_at_debug(caplog, error, shown):
+    caplog.set_level("DEBUG", logger="test")
+    log_failure(logging.getLogger("test"), "Review failed", error)
+    warning, debug = caplog.records
+    assert warning.levelname == "WARNING" and warning.exc_info is None
+    assert warning.getMessage() == f"Review failed {shown}"
+    assert debug.levelname == "DEBUG" and debug.exc_info is not None

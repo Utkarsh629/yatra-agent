@@ -10,6 +10,7 @@ dependencies = [
     "pgvector",
     "python-dotenv",
     "langchain-groq>=1.2.1",
+    "langgraph-checkpoint-postgres>=3.2.1",
 ]
 
 [dependency-groups]
