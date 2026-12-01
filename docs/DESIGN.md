@@ -125,7 +125,9 @@ Each data source sits behind one interface (`TransportProvider.search(mode, orig
 - **Train estimate:** rail km = max(1.3 × straight-line km − 0.5 × `station_km`, 50); fare = base + per-km rate per class. Half of `station_km` is subtracted because the railhead is sometimes on the way (Kalka → Shimla) and sometimes off to the side (Aluva → Munnar); the last-mile leg prices the rest.
 - **Flight estimate:** midpoint = base + per-km × straight-line km, range = midpoint × (1 ± 0.4); none under 300 km or without an airport.
 - **Last mile:** road leg from station/airport to town when it is ≥ 30 km, priced per person per km.
-- **Calibration:** a unit test runs the estimate on every curated route and requires it within ±30% of the curated fare (train per class, flight range midpoint).
+- **Calibration:** a unit test runs the estimate on every curated route and requires it within ±30% of the curated fare (train per class, flight range midpoint). It is only as good as the curated fares, which are drafted and **pending spot-check**: tuned rates inherit any error in them.
+- **Calibration exclusions:** a curated train route whose rail path is far from the straight line to the town (e.g. Bengaluru → Coorg: train to Mysuru, then 120 km by road) sets `calibration_excluded` with a reason. The test skips it and pytest prints the reason on every run (`-rs`), so exclusions stay visible. Its curated fare is still what users see.
+- **Detour routes:** where the rail path detours (Bengaluru → Ooty via Coimbatore, Bengaluru → Munnar via Aluva), a curated route replaces the estimate. A route may set its own `station_km` when it uses a different station from the destination's `nearest_station`.
 
 **Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, lat, lon, airport_km, station_km, family_notes, description (embedded).
 

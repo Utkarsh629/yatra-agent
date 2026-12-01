@@ -39,11 +39,17 @@ class TrainRoute(BaseModel):
     origin: str
     destination: str
     station: str
+    # Road km from this station to the town, when the route uses a different station from the
+    # destination's nearest_station (e.g. Coimbatore instead of Mettupalayam for Ooty).
+    station_km: int | None = Field(default=None, ge=0)
     train: str
     number: str
     slot: Slot
     hours: float = Field(gt=0)
     fares_inr: dict[TrainClass, int]
+    # Set (with the reason) when the rail path is far from the straight line to the town, so the
+    # distance estimate can't be expected to match; the calibration test skips the route and says why.
+    calibration_excluded: str | None = None
     unsure: list[str] = []
 
 
@@ -213,7 +219,9 @@ class StaticRoutes:
                     mode="train", name=f"{r.train} ({r.number})", travel_class=travel_class,
                     from_city=r.origin, to_hub=r.station, slot=r.slot, hours=r.hours,
                     fare_min_inr=fare, fare_max_inr=fare, source="curated", check_live_url=IRCTC_URL,
-                    last_mile=last_mile(destination.station_km, self.rates.last_mile),
+                    last_mile=last_mile(
+                        r.station_km if r.station_km is not None else destination.station_km, self.rates.last_mile
+                    ),
                 )
                 for r in self.trains if r.origin == origin.name and r.destination == destination.name
                 for travel_class, fare in r.fares_inr.items()  # one option per class

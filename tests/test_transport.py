@@ -75,6 +75,12 @@ def test_last_mile_added_only_when_hub_is_far():
     assert jaipur.last_mile is None
 
 
+def test_curated_route_station_km_overrides_destination():
+    [option, *_] = search_transport("train", "Bengaluru", dest("Ooty")).options
+    assert option.to_hub == "Coimbatore"
+    assert option.last_mile.km == 85  # Coimbatore -> Ooty, not the dataset's Mettupalayam 50 km
+
+
 class BrokenProvider:
     def search(self, mode, origin, destination):
         raise RuntimeError("data source down")
@@ -112,6 +118,9 @@ TOLERANCE = 0.30
 
 @pytest.mark.parametrize("route", load_train_routes(), ids=lambda r: f"{r.origin}-{r.destination}")
 def test_train_estimate_close_to_curated(route):
+    if route.calibration_excluded:
+        # A skip (not a silent filter): pytest prints the reason in every run's summary (-rs in pyproject).
+        pytest.skip(f"Calibration excluded: {route.calibration_excluded}")
     options = DistanceEstimate(load_rates()).search("train", city(route.origin), dest(route.destination))
     estimated = {o.travel_class: o.fare_min_inr for o in options}
     for travel_class, curated in route.fares_inr.items():

@@ -26,4 +26,4 @@ module-root = ""  # flat layout: yatra/ sits at the repo root, not under src/
 
 [tool.pytest.ini_options]
 markers = ["integration: needs network (Neon, Gemini, Groq); run with: pytest -m integration"]
-addopts = "-m 'not integration'"
+addopts = "-m 'not integration' -rs"  # -rs: always print skip reasons (calibration exclusions)
