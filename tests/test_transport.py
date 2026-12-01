@@ -1,0 +1,126 @@
+import pytest
+
+from yatra.models import destinations_by_name
+from yatra.tools.transport import (
+    DistanceEstimate, distance_km, load_cities, load_flight_routes, load_rates,
+    load_train_routes, resolve_origin, run_search, search_transport,
+)
+
+
+def dest(name: str):
+    return destinations_by_name()[name.lower()]
+
+
+def city(name: str):
+    found, _ = resolve_origin(name)
+    return found
+
+
+# ---- resolve_origin ----
+
+def test_supported_city_and_alias_pass_through():
+    assert resolve_origin("Delhi") == (city("Delhi"), None)
+    found, note = resolve_origin("  bangalore ")
+    assert found.name == "Bengaluru" and note is None
+
+
+def test_nearby_city_maps_to_nearest_supported_with_label():
+    found, note = resolve_origin("Pune")
+    assert found.name == "Mumbai"
+    assert note == "Prices estimated from Mumbai, the nearest city with data to Pune."
+
+
+def test_unknown_city_is_not_priced():
+    result = search_transport("train", "Atlantis", dest("Goa"))
+    assert result.options == []
+    assert result.assumptions == ["No transport data for travel from Atlantis; transport is not priced."]
+
+
+# ---- distance and estimates ----
+
+def test_distance_delhi_mumbai():
+    assert distance_km(28.61, 77.21, 19.08, 72.88) == pytest.approx(1150, rel=0.03)
+
+
+def test_curated_route_wins_over_estimate():
+    result = search_transport("train", "Delhi", dest("Shimla"))
+    assert {o.source for o in result.options} == {"curated"}
+    assert {o.travel_class for o in result.options} == {"SL", "3A", "2A"}
+    assert result.options[0].name == "Kalka Mail (12311)"
+    assert result.assumptions == []
+
+
+def test_falls_back_to_estimate_with_label():
+    result = search_transport("train", "Chennai", dest("Jaipur"))
+    assert {o.source for o in result.options} == {"distance_estimate"}
+    assert "fares estimated from distance" in result.assumptions[0]
+
+
+def test_no_trains_to_andaman():
+    result = search_transport("train", "Chennai", dest("Andaman Islands"))
+    assert result.options == []
+    assert result.assumptions == ["No train options found from Chennai to Andaman Islands."]
+
+
+def test_no_flight_estimate_for_short_hops():
+    estimate = DistanceEstimate(load_rates())
+    assert estimate.search("flight", city("Bengaluru"), dest("Mysuru")) == []  # about 130 km
+
+
+def test_last_mile_added_only_when_hub_is_far():
+    estimate = DistanceEstimate(load_rates())
+    shimla = estimate.search("train", city("Mumbai"), dest("Shimla"))[0]  # Kalka is 80 km away
+    jaipur = estimate.search("train", city("Mumbai"), dest("Jaipur"))[0]  # station 3 km away
+    assert shimla.last_mile.km == 80 and shimla.last_mile.fare_per_person_inr == 80 * 5
+    assert jaipur.last_mile is None
+
+
+class BrokenProvider:
+    def search(self, mode, origin, destination):
+        raise RuntimeError("data source down")
+
+
+def test_broken_provider_is_skipped():
+    providers = (BrokenProvider(), DistanceEstimate(load_rates()))
+    result = search_transport("train", "Delhi", dest("Goa"), providers)
+    assert result.options and result.options[0].source == "distance_estimate"
+
+
+def test_tool_rejects_unknown_destination():
+    with pytest.raises(ValueError, match="Unknown destination"):
+        run_search("train", "Delhi", "Atlantis")
+
+
+# ---- data files ----
+
+def test_routes_use_supported_origins_and_known_destinations():
+    supported = {c.name for c in load_cities()[0]}
+    for route in [*load_train_routes(), *load_flight_routes()]:
+        assert route.origin in supported, route
+        assert route.destination.lower() in destinations_by_name(), route
+
+
+def test_flight_ranges_are_ordered():
+    for route in load_flight_routes():
+        assert route.fare_min_inr < route.fare_max_inr, route
+
+
+# Calibration: the estimate must stay within 30% of every curated fare, or the fallback would
+# show prices far from the routes we did check. If this fails, tune data/transport_rates.json.
+TOLERANCE = 0.30
+
+
+@pytest.mark.parametrize("route", load_train_routes(), ids=lambda r: f"{r.origin}-{r.destination}")
+def test_train_estimate_close_to_curated(route):
+    options = DistanceEstimate(load_rates()).search("train", city(route.origin), dest(route.destination))
+    estimated = {o.travel_class: o.fare_min_inr for o in options}
+    for travel_class, curated in route.fares_inr.items():
+        assert estimated[travel_class] == pytest.approx(curated, rel=TOLERANCE), travel_class
+
+
+@pytest.mark.parametrize("route", load_flight_routes(), ids=lambda r: f"{r.origin}-{r.destination}")
+def test_flight_estimate_close_to_curated(route):
+    [option] = DistanceEstimate(load_rates()).search("flight", city(route.origin), dest(route.destination))
+    estimated_mid = (option.fare_min_inr + option.fare_max_inr) / 2
+    curated_mid = (route.fare_min_inr + route.fare_max_inr) / 2
+    assert estimated_mid == pytest.approx(curated_mid, rel=TOLERANCE)

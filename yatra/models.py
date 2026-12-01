@@ -2,6 +2,7 @@
 
 import json
 from datetime import date
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -55,6 +56,12 @@ def read_destinations(path: Path = DESTINATIONS_FILE) -> list[Destination]:
     """Load and validate every entry in the dataset; raises on the first bad entry."""
     data = json.loads(path.read_text(encoding="utf-8"))
     return [Destination.model_validate(entry) for entry in data["destinations"]]
+
+
+@cache  # read and validate the file once per process
+def destinations_by_name() -> dict[str, Destination]:
+    """Lower-cased name -> Destination, for case-insensitive lookups by tools and the Planner."""
+    return {d.name.lower(): d for d in read_destinations()}
 
 
 class Member(BaseModel):

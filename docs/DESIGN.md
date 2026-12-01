@@ -101,6 +101,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
 | 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
 | 14 | Agent loop | Hand-written `run_tool_agent(llm, tools, messages, max_tool_calls)` in `yatra/agents.py`, shared by Discovery and Planner; final answer via structured output | `langchain.agents.create_agent` (LangGraph's `create_react_agent` is deprecated) | No new dependency; ~30 lines I can explain line by line; hard cap on tool calls |
+| 15 | Transport fallback | Curated routes → distance estimate (straight-line × 1.3, rates calibrated to the curated fares), labeled; nearby origins mapped to the nearest supported city | Curated routes only, "check live" link when missing | ~20 routes can't cover 6 origins × 30 destinations; every pair gets a labeled price, and the chain does real work |
 
 ## Data design
 
@@ -108,14 +109,23 @@ Travel data is split by how often it changes: stable data is stored, volatile da
 
 | Data | Source in v1 | Label shown |
 | --- | --- | --- |
-| Train routes and schedules | `data/train_routes.json`, ~20 popular routes | — |
-| Train fares | Fare per class in the same file | estimated |
+| Train routes | `data/train_routes.json`: ~12 curated routes, one train each (name, number, departure slot morning / evening / overnight, journey hours) | — |
+| Train fares | Fare per class (SL / 3A / 2A) in the same file; distance estimate for every other pair | estimated |
 | Train seat availability | Not shown; "Check on IRCTC" link | — |
-| Flight routes | `data/flight_routes.json` | — |
-| Flight prices | Typical fare range per route; Duffel sandbox optional for demo | estimated |
+| Flight routes | `data/flight_routes.json`: ~8 curated routes | — |
+| Flight prices | Typical fare range per route; distance estimate for every other pair | estimated |
+| Origin cities | `data/origin_cities.json`: 6 supported (Bengaluru, Delhi, Mumbai, Chennai, Kolkata, Hyderabad) + ~30 nearby cities mapped to the nearest supported one, labeled | — |
+| Estimate constants | `data/transport_rates.json`: per-km rates, speeds, last-mile rate | estimated |
 | Destinations | `data/destinations.json`: 15 entries on Day 1, ~30 by Day 2, loaded into Postgres | — |
 
-Each data source sits behind one interface (`TransportProvider.search(origin, destination, date)`) with a fallback chain, so a live provider can be added later without touching agent code.
+Each data source sits behind one interface (`TransportProvider.search(mode, origin, destination)`, a Python `Protocol`) with a fallback chain, so a live provider can be added later without touching agent code. A live provider would add a date parameter; v1 only knows the month.
+
+- **Chain:** `StaticRoutes` (curated) → `DistanceEstimate`. The first provider that returns options wins; a provider that raises is logged and skipped. No options → an empty result with a labeled reason.
+- **Origin:** a supported city or alias passes through; a nearby city maps to the nearest supported city ("Prices estimated from Mumbai, the nearest city with data to Pune."); an unknown city gets no transport price, labeled.
+- **Train estimate:** rail km = max(1.3 × straight-line km − 0.5 × `station_km`, 50); fare = base + per-km rate per class. Half of `station_km` is subtracted because the railhead is sometimes on the way (Kalka → Shimla) and sometimes off to the side (Aluva → Munnar); the last-mile leg prices the rest.
+- **Flight estimate:** midpoint = base + per-km × straight-line km, range = midpoint × (1 ± 0.4); none under 300 km or without an airport.
+- **Last mile:** road leg from station/airport to town when it is ≥ 30 km, priced per person per km.
+- **Calibration:** a unit test runs the estimate on every curated route and requires it within ±30% of the curated fare (train per class, flight range midpoint).
 
 **Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, lat, lon, airport_km, station_km, family_notes, description (embedded).
 

@@ -1,0 +1,343 @@
+"""Train and flight options: curated routes first, a distance-based estimate as the fallback.
+No live data in v1: every fare is an estimate and is labeled as one."""
+
+import json
+import logging
+import math
+import re
+from functools import cache
+from pathlib import Path
+from typing import Literal, Protocol
+from urllib.parse import quote
+
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+
+from yatra.models import Destination, destinations_by_name
+
+logger = logging.getLogger(__name__)
+
+DATA = Path(__file__).parent.parent.parent / "data"
+IRCTC_URL = "https://www.irctc.co.in/nget/train-search"  # IRCTC has no stable deep links; the search page
+GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights?q={query}"
+
+Mode = Literal["train", "flight"]
+Slot = Literal["morning", "evening", "overnight"]
+TrainClass = Literal["SL", "3A", "2A"]
+
+
+# ---- Data file shapes (validated on load, like read_destinations) ----
+
+class City(BaseModel):
+    name: str
+    aliases: list[str]
+    lat: float
+    lon: float
+
+
+class TrainRoute(BaseModel):
+    origin: str
+    destination: str
+    station: str
+    train: str
+    number: str
+    slot: Slot
+    hours: float = Field(gt=0)
+    fares_inr: dict[TrainClass, int]
+    unsure: list[str] = []
+
+
+class FlightRoute(BaseModel):
+    origin: str
+    destination: str
+    airport: str
+    hours: float = Field(gt=0)
+    fare_min_inr: int = Field(gt=0)
+    fare_max_inr: int = Field(gt=0)
+    unsure: list[str] = []
+
+
+class ClassRate(BaseModel):
+    base_inr: float
+    per_km_inr: float
+
+
+class FlightRates(BaseModel):
+    base_inr: float
+    per_km_inr: float
+    range_spread: float = Field(gt=0, lt=1)  # fare range = midpoint × (1 ± spread)
+    min_km: float  # below this, flying makes no sense: no flight estimate
+    speed_kmph: float
+    overhead_hours: float
+
+
+class LastMileRates(BaseModel):
+    min_km: int  # hubs closer than this are "in town": no separate leg
+    per_km_per_person_inr: float
+    speed_kmph: float
+
+
+class Rates(BaseModel):
+    road_factor: float  # real rail/road km ≈ straight-line km × this
+    railhead_share: float  # share of station_km assumed to lie on the way (see DistanceEstimate)
+    min_rail_km: float
+    train_speed_kmph: float
+    train: dict[TrainClass, ClassRate]
+    flight: FlightRates
+    last_mile: LastMileRates
+
+
+def read_json(name: str) -> dict:
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+@cache
+def load_rates() -> Rates:
+    return Rates.model_validate(read_json("transport_rates.json"))
+
+
+@cache
+def load_cities() -> tuple[list[City], list[City]]:
+    data = read_json("origin_cities.json")
+    return [City.model_validate(c) for c in data["supported"]], [City.model_validate(c) for c in data["nearby"]]
+
+
+@cache
+def load_train_routes() -> list[TrainRoute]:
+    return [TrainRoute.model_validate(r) for r in read_json("train_routes.json")["routes"]]
+
+
+@cache
+def load_flight_routes() -> list[FlightRoute]:
+    return [FlightRoute.model_validate(r) for r in read_json("flight_routes.json")["routes"]]
+
+
+# ---- What the tools return ----
+
+class LastMile(BaseModel):
+    """Road leg from the station/airport to the destination town."""
+    km: int
+    fare_per_person_inr: int
+    hours: float
+
+
+class TransportOption(BaseModel):
+    id: str  # the Planner picks options by id; code then attaches the real fare
+    mode: Mode
+    name: str  # "Kalka Mail (12311)", or "Train (estimated)"
+    travel_class: str | None = None  # SL / 3A / 2A for trains
+    from_city: str
+    to_hub: str  # station or airport
+    slot: Slot | None = None  # rough departure time; known only for curated trains
+    hours: float
+    fare_min_inr: int  # one way, per person; equal to fare_max_inr for trains
+    fare_max_inr: int
+    source: Literal["curated", "distance_estimate"]  # every price is shown as "estimated" either way
+    check_live_url: str
+    last_mile: LastMile | None = None
+
+
+class TransportResult(BaseModel):
+    options: list[TransportOption]
+    assumptions: list[str]  # shown to the user so every estimate is labeled
+
+
+# ---- Helpers ----
+
+def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Straight-line distance over the Earth's surface (haversine formula)."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (lat1, lon1, lat2, lon2))
+    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * math.asin(math.sqrt(a))
+
+
+def slug(*parts: str) -> str:
+    """Readable, stable option id, e.g. slug("train", "Delhi", "Shimla", "3A") -> "train-delhi-shimla-3a"."""
+    return re.sub(r"[^a-z0-9]+", "-", "-".join(parts).lower()).strip("-")
+
+
+def half_hours(hours: float) -> float:
+    return round(hours * 2) / 2
+
+
+def last_mile(km: int | None, rates: LastMileRates) -> LastMile | None:
+    if km is None or km < rates.min_km:
+        return None
+    return LastMile(
+        km=km, fare_per_person_inr=round(km * rates.per_km_per_person_inr), hours=half_hours(km / rates.speed_kmph)
+    )
+
+
+def flights_url(origin: str, to: str) -> str:
+    return GOOGLE_FLIGHTS_URL.format(query=quote(f"Flights from {origin} to {to}"))
+
+
+def resolve_origin(city: str) -> tuple[City | None, str | None]:
+    """Map the user's city to a supported origin. Returns (city or None, assumption to show or None)."""
+    supported, nearby = load_cities()
+    wanted = city.strip().lower()
+
+    def matches(c: City) -> bool:
+        return wanted in [c.name.lower(), *(a.lower() for a in c.aliases)]
+
+    for c in supported:
+        if matches(c):
+            return c, None
+    for c in nearby:
+        if matches(c):
+            # min with key=: the supported city with the smallest distance to c
+            nearest = min(supported, key=lambda s: distance_km(c.lat, c.lon, s.lat, s.lon))
+            return nearest, f"Prices estimated from {nearest.name}, the nearest city with data to {c.name}."
+    return None, f"No transport data for travel from {city}; transport is not priced."
+
+
+# ---- Providers ----
+
+class TransportProvider(Protocol):
+    """Any class with this method is a provider (structural typing: no 'implements' needed).
+    A live provider would add a date parameter when one exists."""
+    def search(self, mode: Mode, origin: City, destination: Destination) -> list[TransportOption]: ...
+
+
+class StaticRoutes:
+    """Curated routes from data/train_routes.json and data/flight_routes.json."""
+
+    def __init__(self, trains: list[TrainRoute], flights: list[FlightRoute], rates: Rates):
+        self.trains, self.flights, self.rates = trains, flights, rates
+
+    def search(self, mode: Mode, origin: City, destination: Destination) -> list[TransportOption]:
+        if mode == "train":
+            return [
+                TransportOption(
+                    id=slug("train", r.origin, r.destination, r.number, travel_class),
+                    mode="train", name=f"{r.train} ({r.number})", travel_class=travel_class,
+                    from_city=r.origin, to_hub=r.station, slot=r.slot, hours=r.hours,
+                    fare_min_inr=fare, fare_max_inr=fare, source="curated", check_live_url=IRCTC_URL,
+                    last_mile=last_mile(destination.station_km, self.rates.last_mile),
+                )
+                for r in self.trains if r.origin == origin.name and r.destination == destination.name
+                for travel_class, fare in r.fares_inr.items()  # one option per class
+            ]
+        return [
+            TransportOption(
+                id=slug("flight", r.origin, r.destination), mode="flight", name="Flight",
+                from_city=r.origin, to_hub=r.airport, hours=r.hours,
+                fare_min_inr=r.fare_min_inr, fare_max_inr=r.fare_max_inr, source="curated",
+                check_live_url=flights_url(r.origin, r.airport),
+                last_mile=last_mile(destination.airport_km, self.rates.last_mile),
+            )
+            for r in self.flights if r.origin == origin.name and r.destination == destination.name
+        ]
+
+
+class DistanceEstimate:
+    """Fallback for any pair: fares from straight-line distance and data/transport_rates.json."""
+
+    def __init__(self, rates: Rates):
+        self.rates = rates
+
+    def search(self, mode: Mode, origin: City, destination: Destination) -> list[TransportOption]:
+        straight_km = distance_km(origin.lat, origin.lon, destination.lat, destination.lon)
+        if mode == "train":
+            return self.trains(origin, destination, straight_km)
+        return self.flights(origin, destination, straight_km)
+
+    def trains(self, origin: City, destination: Destination, straight_km: float) -> list[TransportOption]:
+        if destination.station_km is None:  # no railway (e.g. Andaman)
+            return []
+        rates = self.rates
+        # The railhead is part-way to the town; only part of station_km lies on the origin's side
+        # (Kalka is on the way to Shimla, Aluva is off to the side of Munnar). The last-mile leg
+        # prices the rest, so this avoids counting those km twice.
+        rail_km = max(straight_km * rates.road_factor - rates.railhead_share * destination.station_km, rates.min_rail_km)
+        return [
+            TransportOption(
+                id=slug("train", "est", origin.name, destination.name, travel_class),
+                mode="train", name="Train (estimated)", travel_class=travel_class,
+                from_city=origin.name, to_hub=destination.nearest_station or destination.name,
+                hours=half_hours(rail_km / rates.train_speed_kmph),
+                fare_min_inr=round(rate.base_inr + rate.per_km_inr * rail_km),
+                fare_max_inr=round(rate.base_inr + rate.per_km_inr * rail_km),
+                source="distance_estimate", check_live_url=IRCTC_URL,
+                last_mile=last_mile(destination.station_km, rates.last_mile),
+            )
+            for travel_class, rate in rates.train.items()
+        ]
+
+    def flights(self, origin: City, destination: Destination, straight_km: float) -> list[TransportOption]:
+        flight = self.rates.flight
+        if destination.airport_km is None or straight_km < flight.min_km:
+            return []
+        midpoint = flight.base_inr + flight.per_km_inr * straight_km
+        return [TransportOption(
+            id=slug("flight", "est", origin.name, destination.name), mode="flight", name="Flight (estimated)",
+            from_city=origin.name, to_hub=destination.nearest_airport or destination.name,
+            hours=half_hours(straight_km / flight.speed_kmph + flight.overhead_hours),
+            fare_min_inr=round(midpoint * (1 - flight.range_spread)),
+            fare_max_inr=round(midpoint * (1 + flight.range_spread)),
+            source="distance_estimate", check_live_url=flights_url(origin.name, destination.name),
+            last_mile=last_mile(destination.airport_km, self.rates.last_mile),
+        )]
+
+
+@cache
+def default_providers() -> tuple[TransportProvider, ...]:
+    rates = load_rates()
+    return StaticRoutes(load_train_routes(), load_flight_routes(), rates), DistanceEstimate(rates)
+
+
+def search_transport(
+    mode: Mode, origin: str, destination: Destination, providers: tuple[TransportProvider, ...] | None = None
+) -> TransportResult:
+    """Try each provider in order; the first that returns options wins (curated beats estimate).
+    A provider that fails is logged and skipped: a broken data source never crashes a plan."""
+    city, origin_note = resolve_origin(origin)
+    assumptions = [origin_note] if origin_note else []
+    if city is None:
+        return TransportResult(options=[], assumptions=assumptions)
+
+    for provider in providers or default_providers():
+        try:
+            options = provider.search(mode, city, destination)
+        except Exception:
+            logger.warning("Transport provider %s failed", type(provider).__name__, exc_info=True)
+            continue
+        if options:
+            if options[0].source == "distance_estimate":
+                assumptions.append(
+                    f"No {mode} route data for {city.name} to {destination.name}; fares estimated from distance."
+                )
+            return TransportResult(options=options, assumptions=assumptions)
+
+    assumptions.append(f"No {mode} options found from {city.name} to {destination.name}.")
+    return TransportResult(options=[], assumptions=assumptions)
+
+
+# ---- Agent-facing tools ----
+
+class TransportSearch(BaseModel):
+    """Tool inputs. Validated here because the Planner agent (an LLM) fills them in."""
+    origin: str = Field(min_length=1, description="City the group starts from")
+    destination: str = Field(min_length=1, description="Destination name exactly as in the trip facts")
+
+
+def run_search(mode: Mode, origin: str, destination: str) -> tuple[str, TransportResult]:
+    found = destinations_by_name().get(destination.strip().lower())
+    if found is None:  # run_tool_call turns this into an error message the agent can read
+        raise ValueError(f"Unknown destination {destination!r}; use the exact name from the trip facts.")
+    result = search_transport(mode, origin, found)
+    # The link is for the user, not the model: leave it out to save tokens.
+    return result.model_dump_json(exclude={"options": {"__all__": {"check_live_url"}}}), result
+
+
+# content_and_artifact: the model reads the JSON text; our code reads the TransportResult object.
+@tool("search_trains", args_schema=TransportSearch, response_format="content_and_artifact")
+def search_trains_tool(origin: str, destination: str) -> tuple[str, TransportResult]:
+    """Train options with estimated fares per person per class (SL, 3A, 2A), one way."""
+    return run_search("train", origin, destination)
+
+
+@tool("search_flights", args_schema=TransportSearch, response_format="content_and_artifact")
+def search_flights_tool(origin: str, destination: str) -> tuple[str, TransportResult]:
+    """Flight options with an estimated fare range per person, one way."""
+    return run_search("flight", origin, destination)
