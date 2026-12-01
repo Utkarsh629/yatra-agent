@@ -9,7 +9,9 @@ from langchain_core.tools import BaseTool
 
 from yatra.agents import run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
-from yatra.itinerary import Itinerary, PlannerDraft, build_itinerary
+from yatra.itinerary import (
+    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
+)
 from yatra.llm import get_models
 from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.tools.destinations import DEFAULT_DAYS
@@ -19,8 +21,6 @@ logger = logging.getLogger(__name__)
 
 PLANNER_MODEL = "flash"  # DESIGN: agents use Flash
 MAX_TOOL_CALLS = 4  # trains and/or flights, with headroom for one retry
-LAST_DAY_ENDS_BY = "16:00"  # return departure time is unknown (DESIGN: labeled cutoff, Critic checks it)
-DEFAULT_PACE = "moderate"
 
 INSTRUCTIONS = """You plan a day-by-day trip in India for a family or friend group.
 
@@ -30,13 +30,17 @@ First search transport with the tools you have, from the origin to the destinati
 - Day 1 starts after arrival (journey hours plus any road hours). After an overnight journey,
   start mid-morning and keep day 1 light.
 - On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
-- Pace "{pace}": relaxed = few activities with long breaks; packed = a full day.
+- Travel to and from the destination is not an activity; plan only time at the destination.
+  Getting to a day-trip spot counts as part of that activity's time.
+- Pace "{pace}": at most {max_activities} activities a day.
+  Don't list meals, hotel check-in or rest as activities.
 - Times are 24-hour HH:MM, and activities on one day never overlap.
 - If members are listed, every day has something for each of them: put their labels in "suits".
   Members with limited mobility need easy activities (little walking, no steep steps).
 - Use the destination notes; suggest only real places in or near {destination}.
 - Choose transport by copying an option id from the search results, for going and for coming back
-  (the same id is fine). Prefer options that fit the budget. Never write prices.
+  (the same id is fine). Use only option ids that appear in the tool results. Prefer options that
+  fit the budget. Never write prices.
 
 Trip facts (JSON):
 {facts}"""
@@ -167,7 +171,8 @@ def planner(state: TripState) -> dict:
 
     facts = trip_facts(request, destination, days, pace)
     system = INSTRUCTIONS.format(
-        days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, destination=destination.name,
+        days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
+        destination=destination.name,
         facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )
     prompt = [SystemMessage(system), state["messages"][-1]]  # the latest message keeps nuance

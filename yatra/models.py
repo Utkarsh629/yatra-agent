@@ -13,6 +13,7 @@ DESTINATIONS_FILE = Path(__file__).parent.parent / "data" / "destinations.json"
 # Annotated attaches validation rules to a type, so every Month is checked to be 1..12.
 Month = Annotated[int, Field(ge=1, le=12)]
 DestinationType = Literal["hill", "beach", "heritage", "spiritual", "wildlife"]
+Pace = Literal["relaxed", "moderate", "packed"]
 DEFAULT_GROUP_SIZE = 2  # used only if the user never answered Clarify's group-size question
 
 
@@ -91,7 +92,7 @@ class TripRequest(BaseModel):
     vibe: str | None = Field(
         default=None, description='What kind of trip they want, in their words, e.g. "peaceful, snow, not crowded"'
     )
-    pace: Literal["relaxed", "moderate", "packed"] | None = None
+    pace: Pace | None = None
     transport: Literal["train", "flight", "any"] | None = None
 
     def people(self) -> tuple[int, str | None]:

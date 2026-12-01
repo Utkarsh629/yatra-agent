@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from yatra.graph.nodes import planner as planner_module
 from yatra.graph.nodes.planner import UNCHANGED_REPLY, plan_unchanged, planner, tools_for
 from yatra.graph.router import decide_route
-from yatra.itinerary import Activity, DayPlan, PlannerDraft
+from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft
 from yatra.models import Member, TripRequest
 
 SHIMLA_TRIP = TripRequest(
@@ -104,6 +104,21 @@ def test_missing_days_and_pace_are_labeled(fake_llm):
     assumptions = result["itinerary"].assumptions
     assert "Trip length not given; planned 4 days." in assumptions
     assert "Pace not given; planned at a moderate pace." in assumptions
+
+
+def test_prompt_states_rules_and_the_critics_pace_limit(fake_llm):
+    prompts = []
+
+    def reply(prompt):
+        prompts.append(prompt)
+        return AIMessage("no search")
+
+    fake_llm(planner_module, reply=reply, structured=lambda prompt: two_day_draft(None, None))
+    run_planner(SHIMLA_TRIP.model_copy(update={"pace": "relaxed"}))
+    system = prompts[0][0].content
+    assert f"at most {MAX_ACTIVITIES_PER_DAY['relaxed']} activities a day" in system  # same number the Critic uses
+    assert "Travel to and from the destination is not an activity" in system
+    assert "Use only option ids that appear in the tool results" in system
 
 
 # ---- the router's no-change guard ----

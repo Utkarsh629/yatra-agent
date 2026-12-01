@@ -1,0 +1,164 @@
+import pytest
+
+from yatra.critic import check_arrival_day, check_budget, check_days, check_itinerary, check_last_day, \
+    check_overlaps, check_pace, check_transport, journey_end
+from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
+from yatra.models import Destination, TripRequest
+from yatra.tools.transport import LastMile, TransportOption
+
+# Made-up data (not data/), so spot-check edits can't break these tests.
+HILLPUR = Destination(
+    name="Hillpur", state="Test State", type="hill", best_months=[4], avoid_months=[],
+    cost_per_person_per_day_inr=2_500, nearest_airport="Hill Airport", nearest_station="Foot Station",
+    lat=31.1, lon=77.2, airport_km=20, station_km=80, description="A test hill station with views.",
+)
+# Overnight train: departs 22:00 (assumed), 6 h, then 2.5 h by road -> arrives about 06:30 next day.
+TRAIN = TransportOption(
+    id="train-3a", mode="train", name="Test Mail", travel_class="3A", from_city="Delhi", to_hub="Foot Station",
+    slot="overnight", hours=6, fare_min_inr=620, fare_max_inr=620, source="curated",
+    check_live_url="https://example.com", last_mile=LastMile(km=80, fare_per_person_inr=400, hours=2.5),
+)
+# No slot: assumed 08:00 departure, 2 h -> arrives 10:00 the same day.
+FLIGHT = TransportOption(
+    id="flight", mode="flight", name="Flight", from_city="Delhi", to_hub="Hill Airport", hours=2,
+    fare_min_inr=4_500, fare_max_inr=9_500, source="curated", check_live_url="https://example.com",
+)
+OPTIONS = [TRAIN, FLIGHT]
+
+
+def act(start: str, end: str, title: str = "Walk") -> Activity:
+    return Activity(start=start, end=end, title=title, effort="easy", suits=[])
+
+
+def easy_days(count: int) -> list[DayPlan]:
+    return [DayPlan(day=n, title=f"Day {n}", activities=[act("11:00", "13:00")]) for n in range(1, count + 1)]
+
+
+def itinerary(days=None, outbound="train-3a", back="train-3a", request=None, options=OPTIONS):
+    draft = PlannerDraft(outbound_option_id=outbound, return_option_id=back, days=days or easy_days(3), notes=None)
+    return build_itinerary(draft, options, HILLPUR, request or TripRequest(days=3, group_size=4))
+
+
+def checks(problems) -> list[tuple[str, str]]:
+    return [(p.severity, p.check) for p in problems]
+
+
+# ---- a clean plan ----
+
+def test_clean_plan_has_no_problems():
+    request = TripRequest(days=3, group_size=4, budget_total_inr=60_000)
+    assert check_itinerary(itinerary(request=request), request, HILLPUR, OPTIONS) == []
+
+
+# ---- transport: invalid id is a fixable fail; no data is only a warning ----
+
+def test_invalid_option_id_fails_and_lists_valid_ids():
+    problems = check_transport(itinerary(outbound="made-up"), OPTIONS)
+    assert checks(problems) == [("fail", "transport")]
+    assert problems[0].fixable
+    assert "train-3a, flight" in problems[0].message
+
+
+def test_no_options_at_all_is_a_warning():
+    problems = check_transport(itinerary(outbound=None, back=None, options=[]), [])
+    assert checks(problems) == [("warn", "transport"), ("warn", "transport")]
+
+
+# ---- budget ----
+
+def test_budget_straddling_the_fare_range_warns():
+    request = TripRequest(days=3, group_size=2, budget_total_inr=40_000)
+    plan = itinerary(outbound="flight", back="flight", request=request)  # ₹16,500–26,500 per person
+    assert checks(check_budget(plan, request, HILLPUR, OPTIONS)) == [("warn", "budget")]
+
+
+def test_over_budget_with_a_cheaper_option_is_fixable():
+    request = TripRequest(days=3, group_size=2, budget_total_inr=30_000)
+    plan = itinerary(outbound="flight", back="flight", request=request)  # at least ₹33,000
+    [problem] = check_budget(plan, request, HILLPUR, OPTIONS)
+    assert (problem.severity, problem.fixable) == ("fail", True)
+
+
+def test_impossible_budget_is_unfixable_and_states_the_minimum():
+    request = TripRequest(days=3, group_size=2, budget_total_inr=15_000)
+    [problem] = check_budget(itinerary(request=request), request, HILLPUR, OPTIONS)
+    assert (problem.severity, problem.fixable) == ("fail", False)
+    # Cheapest: train both ways (2 × 1,020) + 2,500 × 3 days = 9,540 per person; × 2 people
+    assert "about ₹19,080 for the group" in problem.message
+
+
+def test_per_person_budget_with_unknown_group_compares_per_person():
+    request = TripRequest(days=3, budget_per_person_inr=9_000)
+    [problem] = check_budget(itinerary(request=request), request, HILLPUR, OPTIONS)
+    assert not problem.fixable and "₹9,540 per person" in problem.message
+
+
+# ---- days, overlaps, pace, last day ----
+
+def test_wrong_day_count_fails():
+    assert checks(check_days(itinerary(days=easy_days(2)), TripRequest(days=3))) == [("fail", "days")]
+
+
+def test_overlap_fails():
+    days = easy_days(3)
+    days[1] = DayPlan(day=2, title="Busy", activities=[act("10:00", "12:00", "Fort"), act("11:30", "13:00", "Lake")])
+    [problem] = check_overlaps(itinerary(days=days))
+    assert problem.message == "Day 2: 'Lake' (11:30–13:00) overlaps 'Fort' (10:00–12:00)."
+
+
+def test_run_4_day_2_breaks_the_moderate_pace():
+    # Groq run 4 (Delhi -> Shimla): day 2 listed 8 activities, meals and rest included.
+    day_2 = DayPlan(day=2, title="Toy Train", activities=[
+        act("08:00", "09:00", "Breakfast at hotel"), act("09:30", "10:00", "Taxi to Kalka Railway Station"),
+        act("10:30", "13:30", "Kalka-Shimla Toy Train ride"), act("13:45", "14:30", "Lunch on board"),
+        act("14:45", "15:15", "Arrive Shimla, taxi back to hotel"), act("15:30", "16:30", "Rest / freshen up"),
+        act("17:00", "18:30", "Visit Christ Church"), act("19:00", "20:30", "Dinner at Indian Coffee House"),
+    ])
+    days = easy_days(3)
+    days[1] = day_2
+    problems = check_pace(itinerary(days=days), TripRequest(days=3))  # no pace given: moderate, max 4
+    assert [p.message for p in problems] == ["Day 2 has 8 activities; the moderate pace allows at most 4."]
+
+
+def test_last_day_must_end_by_16():
+    days = easy_days(3)
+    days[2] = DayPlan(day=3, title="Leave", activities=[act("14:30", "16:00", "Board train"), act("16:00", "18:00", "Train")])
+    assert checks(check_last_day(itinerary(days=days))) == [("fail", "last_day")]
+
+
+# ---- arrival day: fail only while still travelling; the rest rests on assumed times ----
+
+def test_journey_end_times():
+    assert journey_end(TRAIN) == (1, 6.5 * 60)  # 22:00 + 6 h + 2.5 h = 06:30 next day
+    assert journey_end(FLIGHT) == (0, 10 * 60)  # 08:00 + 2 h = 10:00 same day
+
+
+@pytest.mark.parametrize("start, expected", [
+    ("06:00", [("fail", "arrival_day")]),  # still on the road
+    ("09:00", [("warn", "arrival_day")]),  # arrived, but before mid-morning after a night journey
+    ("10:30", []),
+])
+def test_day_one_after_overnight_train(start, expected):
+    days = easy_days(3)
+    days[0] = DayPlan(day=1, title="Arrive", activities=[act(start, "12:00")])
+    assert checks(check_arrival_day(itinerary(days=days), TripRequest(days=3))) == expected
+
+
+@pytest.mark.parametrize("start, expected", [
+    ("09:30", [("warn", "arrival_day")]),  # lands around 10:00, but from an assumed 08:00 departure (no slot)
+    ("10:30", [("warn", "arrival_day")]),  # less than an hour to settle in
+    ("11:00", []),
+])
+def test_day_one_after_flight(start, expected):
+    days = easy_days(3)
+    days[0] = DayPlan(day=1, title="Arrive", activities=[act(start, "12:00")])
+    plan = itinerary(days=days, outbound="flight", back="flight")
+    assert checks(check_arrival_day(plan, TripRequest(days=3))) == expected
+
+
+def test_day_one_after_overnight_should_be_lighter():
+    days = easy_days(3)
+    days[0] = DayPlan(day=1, title="Full", activities=[
+        act("10:30", "11:30"), act("12:00", "13:00"), act("14:00", "15:00"), act("15:30", "16:30"),
+    ])  # 4 = the moderate limit; after a night train, 3 is the lighter target
+    assert checks(check_arrival_day(itinerary(days=days), TripRequest(days=3))) == [("warn", "arrival_day")]

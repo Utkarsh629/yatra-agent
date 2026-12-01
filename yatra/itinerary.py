@@ -7,10 +7,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from yatra.models import Destination, TripRequest
+from yatra.models import Destination, Pace, TripRequest
 from yatra.tools.transport import TransportOption
 
 logger = logging.getLogger(__name__)
+
+
+# One source of truth: the Planner prompt states these limits and the Critic checks them.
+MAX_ACTIVITIES_PER_DAY: dict[Pace, int] = {"relaxed": 3, "moderate": 4, "packed": 6}
+DEFAULT_PACE: Pace = "moderate"  # used when the user never gave a pace (labeled)
+LAST_DAY_ENDS_BY = "16:00"  # the return departure time is unknown (labeled cutoff)
 
 
 # ---- What the LLM writes ----
