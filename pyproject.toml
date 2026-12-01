@@ -14,7 +14,15 @@ dependencies = [
 [dependency-groups]
 dev = ["pytest"]
 
+# Makes `yatra` an installed (editable) package, so `import yatra` works from any script.
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "yatra"
+module-root = ""  # flat layout: yatra/ sits at the repo root, not under src/
+
 [tool.pytest.ini_options]
-pythonpath = ["."]
 markers = ["integration: needs network (Neon, Gemini); run with: pytest -m integration"]
 addopts = "-m 'not integration'"

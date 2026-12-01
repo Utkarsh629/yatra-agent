@@ -13,4 +13,18 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
     return GoogleGenerativeAIEmbeddings(
         model=require("GEMINI_EMBED_MODEL"),
         output_dimensionality=EMBED_DIM,
+        # gemini-embedding-2 doesn't use task_type (task goes in the text, see below), but
+        # LangChain falls back to RETRIEVAL_DOCUMENT/QUERY when this is empty. UNSPECIFIED
+        # is the API's "no task type" value.
+        task_type="TASK_TYPE_UNSPECIFIED",
     )
+
+
+# gemini-embedding-2 expects the task as a text prefix; stored docs and queries must
+# use these two formats consistently (Gemini embeddings docs, "Task types with Embeddings 2").
+def document_text(title: str, text: str) -> str:
+    return f"title: {title} | text: {text}"
+
+
+def query_text(query: str) -> str:
+    return f"task: search result | query: {query}"

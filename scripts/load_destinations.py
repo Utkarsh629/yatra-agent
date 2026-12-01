@@ -1,10 +1,10 @@
-"""Embed every destination description and upsert into Neon. Run: uv run python -m scripts.load_destinations"""
+"""Embed every destination description and upsert into Neon. Run: uv run python scripts/load_destinations.py"""
 
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 from yatra.db import connect
-from yatra.llm import get_embeddings
+from yatra.llm import document_text, get_embeddings
 from yatra.models import read_destinations
 
 # ON CONFLICT (name) makes re-runs update rows instead of duplicating them.
@@ -27,7 +27,8 @@ ON CONFLICT (name) DO UPDATE SET
 
 def main() -> None:
     destinations = read_destinations()  # validates before spending any API quota
-    vectors = get_embeddings().embed_documents([d.description for d in destinations])
+    texts = [document_text(d.name, d.description) for d in destinations]
+    vectors = get_embeddings().embed_documents(texts)
 
     with connect() as conn:  # one transaction: all rows load, or none do
         register_vector(conn)

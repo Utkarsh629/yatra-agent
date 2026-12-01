@@ -118,6 +118,7 @@ Each data source sits behind one interface (`TransportProvider.search(origin, de
 **Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, family_notes, description (embedded).
 
 - Each entry has an `unsure` list naming fields drafted by Claude and not yet spot-checked by the author; a field leaves the list once checked. All costs are labeled estimates.
+- Embeddings: `gemini-embedding-2` at 768 dims. That model takes the task as a text prefix, not `task_type`: stored docs are embedded as `title: {name} | text: {description}`, search queries as `task: search result | query: {text}`.
 - Months are integers 1–12 everywhere (JSON, SQL, Pydantic), so "Dec" / "December" can't mismatch.
 - `cost_per_person_per_day_inr` = stay + food + local travel + entry fees, per person per day. It **excludes** long-distance transport (trains/flights to and from the destination), which the Planner prices separately.
 
@@ -158,7 +159,11 @@ CREATE TABLE eval_runs (
 -- LangGraph checkpoint tables are created by PostgresSaver.setup()
 ```
 
-Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding <=> query_embedding LIMIT 8`, then the Discovery agent ranks the shortlist.
+Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding <=> query_embedding LIMIT 8`, then the Discovery agent ranks the shortlist. Any filter left empty is skipped.
+
+- **Budget filter:** `cost_per_person_per_day_inr × group size × days ≤ 0.7 × budget_total_inr` (about 30% kept for long-distance transport). If days are unknown, 4 are assumed.
+- **Month filter:** excludes destinations whose `avoid_months` contain the travel month.
+- Every assumption (days, the 30% transport share, no month given) is returned with the results and shown to the user.
 
 **Graph state (`TripState`)**
 
