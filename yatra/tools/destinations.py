@@ -75,7 +75,10 @@ WHERE (%(type)s::text IS NULL OR type = %(type)s::text)
   AND (%(month)s::int IS NULL OR NOT (%(month)s::int = ANY(avoid_months)))
   AND (%(max_ground_cost)s::int IS NULL
        OR cost_per_person_per_day_inr * %(people)s * %(days)s <= %(max_ground_cost)s::int)
-ORDER BY embedding <=> %(query_vector)s
+ORDER BY
+  -- in-season places first (true sorts after false, hence DESC); no month -> all false, no effect
+  COALESCE(%(month)s::int = ANY(best_months), false) DESC,
+  embedding <=> %(query_vector)s
 LIMIT %(limit)s
 """
 

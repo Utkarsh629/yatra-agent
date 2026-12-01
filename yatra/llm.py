@@ -1,10 +1,32 @@
 """Model factories. Model names always come from .env, never from code."""
 
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
+import os
+from functools import cache
+from typing import Literal
+
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
 from yatra.config import require
+from yatra.llm_cache import SQLiteChatCache
 
 EMBED_DIM = 768  # must match vector(768) in sql/schema.sql
+CACHE_PATH = ".llm_cache.db"  # gitignored
+
+MODEL_SETTINGS = {"flash": "GEMINI_FLASH_MODEL", "lite": "GEMINI_LITE_MODEL"}
+
+
+@cache  # one shared cache object per process (functools.cache = memoize this function)
+def _response_cache() -> SQLiteChatCache:
+    return SQLiteChatCache(CACHE_PATH)
+
+
+def get_llm(kind: Literal["flash", "lite"]) -> ChatGoogleGenerativeAI:
+    """Flash for the agents, Flash-Lite for simple single calls (intake, clarify)."""
+    use_cache = os.getenv("LLM_CACHE", "false").lower() == "true"  # dev/evals only
+    return ChatGoogleGenerativeAI(
+        model=require(MODEL_SETTINGS[kind]),
+        cache=_response_cache() if use_cache else None,
+    )
 
 
 def get_embeddings() -> GoogleGenerativeAIEmbeddings:

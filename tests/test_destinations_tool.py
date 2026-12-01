@@ -45,6 +45,18 @@ def test_month_filter_drops_avoid_month_destinations():
 
 
 @pytest.mark.integration
+def test_best_season_destinations_ranked_first():
+    # In September few places are in season, and they aren't beaches, so similarity
+    # alone would rank them low; the season rule must lift them to the top.
+    result = search_destinations(DestinationSearch(query="beach holiday", group_size=2, month=9))
+    in_season = [9 in c.best_months for c in result.candidates]
+    assert any(in_season), "test data should include an in-season place"
+    assert not all(in_season), "test data should include an off-season place"
+    # once an off-season candidate appears, no in-season one may follow it
+    assert in_season == sorted(in_season, reverse=True)
+
+
+@pytest.mark.integration
 def test_no_month_means_no_season_filter():
     result = search_destinations(DestinationSearch(query="beach holiday", group_size=4, type="beach"))
     assert any(7 in c.avoid_months for c in result.candidates)  # monsoon-avoid beaches still present

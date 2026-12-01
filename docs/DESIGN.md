@@ -162,7 +162,7 @@ CREATE TABLE eval_runs (
 Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding <=> query_embedding LIMIT 8`, then the Discovery agent ranks the shortlist. Any filter left empty is skipped.
 
 - **Budget filter:** `cost_per_person_per_day_inr × group size × days ≤ 0.7 × budget_total_inr` (about 30% kept for long-distance transport). If days are unknown, 4 are assumed.
-- **Month filter:** excludes destinations whose `avoid_months` contain the travel month.
+- **Month filter:** excludes destinations whose `avoid_months` contain the travel month, and ranks those whose `best_months` contain it first (in SQL, deterministic), then by embedding similarity.
 - Every assumption (days, the 30% transport share, no month given) is returned with the results and shown to the user.
 
 **Graph state (`TripState`)**
@@ -234,7 +234,7 @@ SSE event types: `step` ("Searching trains Bengaluru → Mysuru…"), `question`
 
 **Baseline:** the same 15 trips through one prompt ("plan this trip"), scored with the same checks. Resume line: "critic loop raised constraint pass rate from X% to Y% vs single-prompt baseline" — real numbers only.
 
-**Quota rules for evals:** LLM response cache on during development; run the full suite at most 2–3 times; LLM-as-judge scoring is future scope.
+**Quota rules for evals:** LLM response cache on during development (`LLM_CACHE=true`; a small stdlib-sqlite cache in `.llm_cache.db`, off in production); run the full suite at most 2–3 times; LLM-as-judge scoring is future scope.
 
 ## Build plan, risks and future scope
 
