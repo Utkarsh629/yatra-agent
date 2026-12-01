@@ -210,8 +210,8 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | /api/session | Check access code, register name, return session token |
-| POST | /api/chat | Send a message (thread_id); streams steps + final reply via SSE |
+| POST | /api/session | `{code, name}` → `{token, name}`; wrong code → 401, bad name → 422 |
+| POST | /api/chat | `{message, thread_id?}` with `Authorization: Bearer <token>`; streams steps + final reply via SSE. No/bad/expired token → 401; another name's thread → 403 |
 | GET | /api/trips | List the user's saved trips |
 | GET | /api/trips/{id} | One saved itinerary |
 | GET | /api/health | Used by the UI to detect and wake a sleeping backend |
@@ -229,7 +229,10 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 
 **Auth and quota**
 
-- Shared access code (from `.env`) + a name; the backend issues a simple signed session token.
+- Shared access code (from `.env`) + a name; the backend issues a simple signed session token (`yatra/api/auth.py`, stdlib `hmac`, no JWT library): `base64url("name|expiry") + "." + base64url(HMAC-SHA256(SESSION_SECRET, payload))`, valid 7 days. The code and the signature are compared with `hmac.compare_digest`. Changing `SESSION_SECRET` logs everyone out (v1's only revocation; no logout or refresh tokens).
+- Names are normalized (trimmed, lowercased, inner spaces squeezed) and limited to 1–30 of `a-z 0-9 space . _ -`. No `:`, because thread ids use it.
+- Chats belong to names: the server mints new thread ids as `"{name}:{uuid}"` and rejects (403) a thread id that doesn't start with the token's `"{name}:"`. The check runs in a dependency, before the stream starts, so it can still send a status code.
+- Known limit: names are self-chosen, so anyone with the code can pick a new name (and, from step 21, get a fresh daily allowance) or use a friend's name. Fine for 5 friends who share the code privately.
 - `usage` table enforces 15 plans per name per day.
 - Sample trip needs no code, so recruiters can see the output instantly.
 

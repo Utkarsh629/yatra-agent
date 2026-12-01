@@ -1,4 +1,4 @@
-"""The API with FAKE_GRAPH=true: real FastAPI, real SSE, real event mapping; no LLM, no database."""
+"""The API with FAKE_GRAPH=true: real FastAPI, real SSE, real event mapping, real auth; no LLM, no database."""
 
 import json
 
@@ -7,7 +7,16 @@ from fastapi.testclient import TestClient
 
 from yatra.api import fake_graph
 from yatra.api.app import app
+from yatra.api.auth import make_token
 from yatra.api.fake_graph import fake_route
+
+CODE, SECRET = "test-code", "test-secret"
+
+
+@pytest.fixture(autouse=True)  # autouse: every test in this file gets these settings
+def auth_settings(monkeypatch):
+    monkeypatch.setenv("ACCESS_CODE", CODE)
+    monkeypatch.setenv("SESSION_SECRET", SECRET)
 
 
 @pytest.fixture
@@ -29,8 +38,15 @@ def sse_events(text: str) -> list[tuple[str, object]]:
     return events
 
 
-def chat(client: TestClient, message: str, thread_id: str | None = None) -> list[tuple[str, object]]:
-    response = client.post("/api/chat", json={"message": message, "thread_id": thread_id})
+def login(client: TestClient, name: str = "Ravi") -> dict[str, str]:
+    """Log in and return the header that later requests send."""
+    response = client.post("/api/session", json={"code": CODE, "name": name})
+    assert response.status_code == 200
+    return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+def chat(client: TestClient, message: str, thread_id: str | None = None, name: str = "Ravi") -> list[tuple[str, object]]:
+    response = client.post("/api/chat", json={"message": message, "thread_id": thread_id}, headers=login(client, name))
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     return sse_events(response.text)
@@ -55,7 +71,7 @@ def test_health(client):
 def test_discover_turn_streams_steps_then_reply_and_picks(client):
     events = chat(client, "hill station in December")
     assert names(events) == ["thread", "step", "route", "step", "step", "reply", "candidates"]
-    assert events[0][1].startswith("web-")  # a new chat gets an id
+    assert events[0][1].startswith("ravi:")  # a new chat gets an id that names its owner
     assert [c["name"] for c in events[-1][1]] == ["Shimla", "Mussoorie", "Nainital"]
     assert all(c["transport_total_inr"] for c in events[-1][1])
 
@@ -78,7 +94,43 @@ def test_clarify_turn_continues_the_same_thread(client):
 
 
 def test_empty_message_is_rejected(client):
-    assert client.post("/api/chat", json={"message": ""}).status_code == 422
+    assert client.post("/api/chat", json={"message": ""}, headers=login(client)).status_code == 422
+
+
+def test_session_normalizes_the_name(client):
+    response = client.post("/api/session", json={"code": CODE, "name": "  Ravi  Kumar "})
+    assert response.json()["name"] == "ravi kumar"
+
+
+@pytest.mark.parametrize("body, status", [
+    ({"code": "wrong", "name": "ravi"}, 401), ({"code": CODE, "name": "ravi:x"}, 422), ({"code": CODE, "name": ""}, 422),
+])
+def test_bad_logins_are_rejected(client, body, status):
+    assert client.post("/api/session", json=body).status_code == status
+
+
+@pytest.mark.parametrize("headers", [
+    {},  # no token
+    {"Authorization": "Bearer garbage"},
+    {"Authorization": f"Bearer {make_token('ravi', 'another-secret')}"},  # tampered: not signed by this server
+    {"Authorization": f"Bearer {make_token('ravi', SECRET, now=0)}"},  # expired in 1970
+])
+def test_chat_without_a_valid_token_is_401(client, headers):
+    response = client.post("/api/chat", json={"message": "hi"}, headers=headers)
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_someone_elses_thread_is_403(client):
+    thread_id = chat(client, "hill station", name="Priya")[0][1]
+    response = client.post("/api/chat", json={"message": "plan it", "thread_id": thread_id}, headers=login(client, "Ravi"))
+    assert response.status_code == 403
+
+
+def test_a_name_that_is_a_prefix_of_another_cannot_take_its_thread(client):
+    thread_id = chat(client, "hill station", name="ravi kumar")[0][1]  # "ravi kumar:..."
+    response = client.post("/api/chat", json={"message": "plan it", "thread_id": thread_id}, headers=login(client, "ravi"))
+    assert response.status_code == 403
 
 
 @pytest.mark.integration
