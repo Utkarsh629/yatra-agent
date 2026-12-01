@@ -1,6 +1,6 @@
 """Chat with the graph in the terminal. Run: uv run python scripts/chat.py  (Ctrl-D to quit)"""
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
@@ -19,14 +19,7 @@ def main() -> None:
             continue
         # We pass only the new message; the checkpointer restores the rest of the state.
         state = graph.invoke({"messages": [HumanMessage(text)]}, config)
-        last = state["messages"][-1]
-        if isinstance(last, AIMessage):  # Clarify or Discovery replied
-            print(f"yatra> {last.text}\n")
-        else:  # plan: no Planner node yet, so show what it would get
-            request = state["request"]
-            print(f"[route: {state['route']}]  total budget: {request.total_budget()}")
-            print(request.model_dump_json(indent=2, exclude_defaults=True), "\n")
-
+        print(f"yatra> {state['messages'][-1].text}\n")  # every route now ends with a reply
 
 if __name__ == "__main__":
     main()

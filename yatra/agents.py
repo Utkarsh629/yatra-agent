@@ -1,12 +1,18 @@
 """The tool-calling loop shared by the Discovery and Planner agents. Hand-written, no agent framework."""
 
 import logging
+from collections.abc import Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, ToolCall, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
+from pydantic import BaseModel
+
+from yatra.llm import FALLBACK_ERRORS, is_bad_generation, structured
 
 logger = logging.getLogger(__name__)
+
+FINAL_ATTEMPTS = 2  # structured final answer: first try + one retry on an unusable reply
 
 
 def run_tool_call(tools_by_name: dict[str, BaseTool], call: ToolCall) -> ToolMessage:
@@ -52,3 +58,45 @@ def run_tool_agent(
         # Every pass through the loop with tool calls uses up at least one call, so this always ends.
         if calls_made >= max_tool_calls:
             return messages
+
+
+# [S: BaseModel] is Python 3.12 generic syntax: S is "some Pydantic model class", and the result has
+# that same type (pass DiscoveryResult, get DiscoveryResult back), like <S extends BaseModel> in Java.
+def run_agent_to_schema[S: BaseModel](
+    provider: str, llm: BaseChatModel, tools: list[BaseTool], prompt: list[AnyMessage],
+    max_tool_calls: int, schema: type[S], final_ask: str,
+) -> tuple[list[AnyMessage], S | None]:
+    """One full agent run on one model: the tool loop, then a structured final answer.
+    The final answer uses the same model (no per-call fallback), so providers never mix in one run.
+    Returns (conversation, result); result is None if the model's answer stayed unusable."""
+    # No tools (e.g. the Planner without an origin): skip the loop, go straight to the answer.
+    conversation = run_tool_agent(llm, tools, prompt, max_tool_calls) if tools else list(prompt)
+    finisher = structured(provider, llm, schema).with_retry(
+        retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS,
+        wait_exponential_jitter=False,
+    )
+    try:
+        return conversation, finisher.invoke([*conversation, HumanMessage(final_ask)])
+    except Exception as error:
+        if not is_bad_generation(error):
+            raise  # rate limits etc. reach run_with_fallback, which restarts on the next provider
+        # exc_info: log the provider's error text too, or a failed run can't be diagnosed afterwards
+        logger.warning("%s final answer unusable after %d attempts", schema.__name__, FINAL_ATTEMPTS, exc_info=True)
+        return conversation, None
+
+
+def run_with_fallback[T](models: dict[str, BaseChatModel], run: Callable[[str, BaseChatModel], T]) -> T:
+    """Whole-run fallback: call run(provider, model) on each model in order. If a provider is
+    unavailable (FALLBACK_ERRORS), restart from scratch on the next one, so Groq never sees
+    Gemini's content blocks or thought signatures. Any other error surfaces at once."""
+    if not models:
+        raise ValueError("No models to run on.")
+    providers = list(models.items())  # [(provider, model), ...]
+    for attempt, (provider, llm) in enumerate(providers, start=1):
+        try:
+            return run(provider, llm)
+        except FALLBACK_ERRORS:
+            if attempt == len(providers):
+                raise  # no provider left
+            logger.warning("Agent run on %s failed; restarting on the next provider", provider, exc_info=True)
+    raise AssertionError("unreachable: the loop returns or raises")

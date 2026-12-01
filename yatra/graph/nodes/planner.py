@@ -1,0 +1,191 @@
+"""Planner node: a tool-using agent drafts the day-by-day plan; plain code attaches real fares and costs it."""
+
+import difflib
+import json
+import logging
+
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
+
+from yatra.agents import run_agent_to_schema, run_with_fallback
+from yatra.graph.state import TripState
+from yatra.itinerary import Itinerary, PlannerDraft, build_itinerary
+from yatra.llm import get_models
+from yatra.models import Destination, TripRequest, destinations_by_name
+from yatra.tools.destinations import DEFAULT_DAYS
+from yatra.tools.transport import TransportOption, TransportResult, search_flights_tool, search_trains_tool
+
+logger = logging.getLogger(__name__)
+
+PLANNER_MODEL = "flash"  # DESIGN: agents use Flash
+MAX_TOOL_CALLS = 4  # trains and/or flights, with headroom for one retry
+LAST_DAY_ENDS_BY = "16:00"  # return departure time is unknown (DESIGN: labeled cutoff, Critic checks it)
+DEFAULT_PACE = "moderate"
+
+INSTRUCTIONS = """You plan a day-by-day trip in India for a family or friend group.
+
+First search transport with the tools you have, from the origin to the destination in the trip facts
+(one search per tool is enough). Then write the plan:
+- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
+- Day 1 starts after arrival (journey hours plus any road hours). After an overnight journey,
+  start mid-morning and keep day 1 light.
+- On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
+- Pace "{pace}": relaxed = few activities with long breaks; packed = a full day.
+- Times are 24-hour HH:MM, and activities on one day never overlap.
+- If members are listed, every day has something for each of them: put their labels in "suits".
+  Members with limited mobility need easy activities (little walking, no steep steps).
+- Use the destination notes; suggest only real places in or near {destination}.
+- Choose transport by copying an option id from the search results, for going and for coming back
+  (the same id is fine). Prefer options that fit the budget. Never write prices.
+
+Trip facts (JSON):
+{facts}"""
+
+FINAL_ASK = "Now write the final plan."
+
+UNCHANGED_REPLY = (
+    "Your plan is above. Tell me what to change (days, budget, pace, who's coming or the destination) "
+    "and I'll re-plan."
+)
+
+
+def unknown_destination_reply(name: str) -> str:
+    known = destinations_by_name()
+    close = difflib.get_close_matches(name.lower(), known, n=3, cutoff=0.6)  # fuzzy match on names
+    if close:
+        return f"I don't have data on {name} yet. Did you mean {' or '.join(known[c].name for c in close)}?"
+    return (f"I don't have data on {name} yet. Tell me what kind of trip you want (hills, beach, "
+            "heritage...) and I'll suggest places I know.")
+
+
+def tools_for(request: TripRequest) -> list[BaseTool]:
+    if request.origin is None:
+        return []  # nowhere to search from: both legs end up unpriced, and the total says so
+    if request.transport == "train":
+        return [search_trains_tool]
+    if request.transport == "flight":
+        return [search_flights_tool]
+    return [search_trains_tool, search_flights_tool]
+
+
+def trip_facts(request: TripRequest, destination: Destination, days: int, pace: str) -> dict:
+    """Only what the Planner needs: compact facts keep each call small (Groq's free tier is ~8K tokens/min)."""
+    people, _ = request.people()
+    facts = {
+        "destination": destination.model_dump(include={
+            "name", "state", "type", "best_months", "avoid_months", "nearest_airport", "nearest_station",
+            "family_notes", "description",
+        }),
+        "origin": request.origin,
+        "days": days,
+        "month": request.month,
+        "people": people,
+        "members": [member.model_dump() for member in request.members],
+        "pace": pace,
+        "budget_total_inr": request.total_budget(),
+        "transport_preference": request.transport,
+    }
+    return {key: value for key, value in facts.items() if value not in (None, [])}
+
+
+def transport_results(messages: list[AnyMessage]) -> list[TransportResult]:
+    """Every TransportResult the tools returned during the run (the artifact the model never sees)."""
+    return [m.artifact for m in messages if isinstance(m, ToolMessage) and isinstance(m.artifact, TransportResult)]
+
+
+def fare_text(option: TransportOption) -> str:
+    if option.fare_min_inr == option.fare_max_inr:
+        return f"₹{option.fare_min_inr:,}"
+    return f"₹{option.fare_min_inr:,}–{option.fare_max_inr:,}"
+
+
+def leg_text(label: str, option: TransportOption | None) -> list[str]:
+    if option is None:
+        return [f"{label}: not priced (no data)."]
+    travel_class = f", {option.travel_class}" if option.travel_class else ""
+    departs = f", departs {option.slot}" if option.slot else ""
+    lines = [f"{label}: {option.name}{travel_class}{departs}, about {option.hours:g} h to {option.to_hub}, "
+             f"{fare_text(option)} per person (estimated)."]
+    if option.last_mile:
+        road = option.last_mile
+        lines.append(f"  Then about {road.km} km by road (~{road.hours:g} h, ₹{road.fare_per_person_inr:,} per person, estimated).")
+    lines.append(f"  Check live prices: {option.check_live_url}")
+    return lines
+
+
+def format_itinerary(itinerary: Itinerary) -> str:
+    cost = itinerary.cost
+    lines = [f"{itinerary.destination}: {cost.days}-day plan for {cost.people}\n"]
+    lines += leg_text("Getting there", itinerary.outbound)
+    lines += leg_text("Coming back", itinerary.return_trip)
+    for day in itinerary.days:
+        lines.append(f"\nDay {day.day}: {day.title}")
+        for a in day.activities:
+            suits = f", suits {', '.join(a.suits)}" if a.suits else ""
+            lines.append(f"  {a.start}–{a.end} {a.title} ({a.effort}{suits})")
+    per_person = (f"₹{cost.per_person_min_inr:,}" if cost.per_person_min_inr == cost.per_person_max_inr
+                  else f"₹{cost.per_person_min_inr:,}–{cost.per_person_max_inr:,}")
+    lines.append(f"\nCost: about {per_person} per person; {cost.total_text()}.")
+    if itinerary.notes:
+        lines.append(f"Notes: {itinerary.notes}")
+    lines.append("Assumptions:")
+    lines.extend(f"- {a}" for a in itinerary.assumptions)
+    return "\n".join(lines)
+
+
+def planner(state: TripState) -> dict:
+    request = state.get("request") or TripRequest()
+    destination = destinations_by_name().get((request.destination or "").strip().lower())
+    if destination is None:  # no LLM call: we can't cost a place we have no data on
+        return {"messages": [AIMessage(unknown_destination_reply(request.destination or "that place"))]}
+
+    assumptions = []
+    days = request.days
+    if days is None:
+        days = DEFAULT_DAYS
+        assumptions.append(f"Trip length not given; planned {DEFAULT_DAYS} days.")
+    pace = request.pace
+    if pace is None:
+        pace = DEFAULT_PACE
+        assumptions.append(f"Pace not given; planned at a {DEFAULT_PACE} pace.")
+    if request.origin is None:
+        assumptions.append("Starting city not given; transport not priced.")
+    assumptions.append(f"Return departure time unknown; the last day ends by {LAST_DAY_ENDS_BY}.")
+
+    facts = trip_facts(request, destination, days, pace)
+    system = INSTRUCTIONS.format(
+        days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, destination=destination.name,
+        facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
+    )
+    prompt = [SystemMessage(system), state["messages"][-1]]  # the latest message keeps nuance
+    tools = tools_for(request)
+
+    conversation, draft = run_with_fallback(
+        get_models(PLANNER_MODEL),
+        lambda provider, llm: run_agent_to_schema(
+            provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK
+        ),
+    )
+    if draft is None or not draft.days:
+        # Clear the old plan too, so the next message re-plans instead of hitting the no-change guard.
+        return {"messages": [AIMessage("Sorry, I couldn't build a plan this time. Please try again.")],
+                "itinerary": None, "planned_request": None}
+
+    results = transport_results(conversation)
+    # A dict keyed by id drops repeats if the model searched the same thing twice.
+    options = list({o.id: o for result in results for o in result.options}.values())
+    for result in results:
+        assumptions.extend(result.assumptions)
+
+    itinerary = build_itinerary(draft, options, destination, request, assumptions)
+    return {
+        "messages": [AIMessage(format_itinerary(itinerary))],
+        "itinerary": itinerary,
+        "transport_options": options,
+        "planned_request": request,
+    }
+
+
+def plan_unchanged(state: TripState) -> dict:
+    """Router's no-change guard: nothing to re-plan, so answer without any LLM call."""
+    return {"messages": [AIMessage(UNCHANGED_REPLY)]}

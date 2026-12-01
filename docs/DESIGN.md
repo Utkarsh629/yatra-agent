@@ -37,7 +37,7 @@ Yatra Agent is a multi-agent travel planner for Indian families and groups: it h
 | F6 | Show train and flight options with approximate prices, each labeled live / cached / estimated, plus a "check live price" link | Must |
 | F7 | Generate a day-by-day plan: activities, times, local travel, per-head cost, which member each activity suits | Must |
 | F8 | Validate every plan (budget, days, pacing, overlaps, every member served) and auto-fix up to 2 times | Must |
-| F9 | Refine by chat ("make day 3 more relaxed") | Should |
+| F9 | Refine by chat ("make day 3 more relaxed") | Should. Until then, any change to the request re-plans from scratch; an unchanged request gets a fixed reply |
 | F10 | Save trips per user and list them | Should |
 | F11 | Stream agent progress steps live to the UI | Should |
 | F12 | No-login sample trip for recruiters | Must |
@@ -75,10 +75,10 @@ flowchart TD
 | Node | Type | Model | Job |
 | --- | --- | --- | --- |
 | Intake | Single LLM call | Flash-Lite | Turn the message into a `TripRequest` (structured output) |
-| Router | Plain code | — | Required details depend on the route (see F2). Missing and not yet asked → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
+| Router | Plain code | — | Required details depend on the route (see F2). Missing and not yet asked → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later. No-change guard: if an itinerary exists and the newly extracted request equals the one it was built for (`planned_request`), reply with a fixed message and skip re-planning (no LLM call) |
 | Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
 | Discovery | Agent (tool loop, max 3 tool calls) | Flash | Tool: search destinations (SQL filters incl. season + pgvector; no separate season tool, the SQL already excludes avoid-months and ranks best-months first). Returns 3–4 ranked options with reasons. Code then drops any pick not returned by the tool, off-season or over budget |
-| Planner | Agent (tool loop) | Flash | Tools: search trains, search flights. Returns a `PlannerDraft` (days, activities, chosen transport option ids, no money); code attaches the real options and computes the cost into an `Itinerary` |
+| Planner | Agent (tool loop, max 4 tool calls) | Flash | Tools by transport preference: train → search trains, flight → search flights, any → both, no origin → none (both legs unpriced, labeled). Day 1 = arrival day, last day = departure day, both counted in `days`; day 1 starts after arrival (overnight → mid-morning, lighter day); last day ends by 16:00 (return departure time unknown, labeled). Missing days → 4, missing pace → moderate, both labeled. Unknown destination → close matches, no LLM call. Returns a `PlannerDraft` (no money); code attaches the real options and computes the cost into an `Itinerary` |
 | Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage, and travel days (day 1 starts after arrival: an overnight arrival means a mid-morning start and a lighter day 1; the last day ends before the return departure); LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
 
 Every node reads and writes one shared `TripState`, saved after each step by the Postgres checkpointer so a chat can resume later.
@@ -100,7 +100,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
 | 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
-| 14 | Agent loop | Hand-written `run_tool_agent(llm, tools, messages, max_tool_calls)` in `yatra/agents.py`, shared by Discovery and Planner; final answer via structured output | `langchain.agents.create_agent` (LangGraph's `create_react_agent` is deprecated) | No new dependency; ~30 lines I can explain line by line; hard cap on tool calls |
+| 14 | Agent loop | Hand-written `run_tool_agent(llm, tools, messages, max_tool_calls)` in `yatra/agents.py`, shared by Discovery and Planner; final answer via structured output | `langchain.agents.create_agent` (LangGraph's `create_react_agent` is deprecated) | No new dependency; ~30 lines I can explain line by line; hard cap on tool calls. Shared helpers in the same file: `run_agent_to_schema` (tool loop + structured final answer, one retry on a bad generation) and `run_with_fallback` (whole-run provider fallback); Discovery and Planner both use them |
 | 15 | Transport fallback | Curated routes → distance estimate (straight-line × 1.3, rates calibrated to the curated fares), labeled; nearby origins mapped to the nearest supported city | Curated routes only, "check live" link when missing | ~20 routes can't cover 6 origins × 30 destinations; every pair gets a labeled price, and the chain does real work |
 | 16 | Trip money | Code does all money: the LLM picks transport options by id, code attaches the tool's fare and computes per-person and group cost (`yatra/itinerary.py`); no cost calculator tool | LLM writes prices, or calls a calculator tool | LLMs copy and add numbers unreliably; an id the tools never returned is dropped, so no made-up fare reaches the plan. A unit test checks `PlannerDraft` has no money fields |
 

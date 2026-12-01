@@ -1,7 +1,9 @@
+import pytest
+from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
-from yatra.agents import run_tool_agent
+from yatra.agents import run_tool_agent, run_with_fallback
 
 
 @tool
@@ -91,3 +93,38 @@ def test_callers_list_is_not_changed():
     original = [HumanMessage("hi")]
     run_tool_agent(ScriptedLLM([AIMessage("done")]), [add], original, max_tool_calls=3)
     assert len(original) == 1
+
+
+# ---- run_with_fallback ----
+
+def test_fallback_restarts_on_next_provider():
+    seen = []
+
+    def run(provider, llm):
+        seen.append(provider)
+        if provider == "gemini":
+            raise ModelRateLimitError("429")
+        return "done on groq"
+
+    assert run_with_fallback({"gemini": None, "groq": None}, run) == "done on groq"
+    assert seen == ["gemini", "groq"]
+
+
+def test_fallback_surfaces_other_errors_at_once():
+    seen = []
+
+    def run(provider, llm):
+        seen.append(provider)
+        raise ValueError("bad request: a bug in our setup")
+
+    with pytest.raises(ValueError):
+        run_with_fallback({"gemini": None, "groq": None}, run)
+    assert seen == ["gemini"]  # never tried Groq: a fallback would hide the bug
+
+
+def test_fallback_raises_when_last_provider_fails():
+    def run(provider, llm):
+        raise ModelRateLimitError("429")
+
+    with pytest.raises(ModelRateLimitError):
+        run_with_fallback({"gemini": None, "groq": None}, run)

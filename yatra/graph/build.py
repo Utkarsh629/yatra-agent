@@ -8,6 +8,7 @@ from langgraph.graph.state import CompiledStateGraph
 from yatra.graph.nodes.clarify import clarify
 from yatra.graph.nodes.discovery import discovery
 from yatra.graph.nodes.intake import intake
+from yatra.graph.nodes.planner import plan_unchanged, planner
 from yatra.graph.router import router
 from yatra.graph.state import TripState
 from yatra.itinerary import Activity, DayPlan, Itinerary, TripCost
@@ -30,15 +31,19 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_node("router", router)
     builder.add_node("clarify", clarify)
     builder.add_node("discovery", discovery)
+    builder.add_node("planner", planner)
+    builder.add_node("plan_unchanged", plan_unchanged)
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "router")
     # The path map keys are the router's routes; values are the node to run next.
-    # shortcut: plan ends the turn until the Planner node exists.
-    builder.add_conditional_edges(
-        "router", lambda state: state["route"], {"clarify": "clarify", "discover": "discovery", "plan": END}
-    )
-    # Both replies end the turn: the user answers the question, or picks a destination.
+    builder.add_conditional_edges("router", lambda state: state["route"], {
+        "clarify": "clarify", "discover": "discovery", "plan": "planner", "unchanged": "plan_unchanged",
+    })
+    # Every reply ends the turn: the user answers the question, picks a destination, or reads the plan.
+    # shortcut: planner ends the turn until the Critic node exists (step 15).
     builder.add_edge("clarify", END)
     builder.add_edge("discovery", END)
+    builder.add_edge("planner", END)
+    builder.add_edge("plan_unchanged", END)
     return builder.compile(checkpointer=checkpointer)

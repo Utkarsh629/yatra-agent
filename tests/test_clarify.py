@@ -5,10 +5,15 @@ from langgraph.checkpoint.memory import InMemorySaver
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
 from yatra.graph.nodes import clarify as clarify_module
 from yatra.graph.nodes import intake as intake_module
+from yatra.graph.nodes import planner as planner_module
 from yatra.graph.nodes.clarify import QUESTIONS, clarify
+from yatra.itinerary import Activity, DayPlan, PlannerDraft
 from yatra.models import TripRequest
 
 GOA = TripRequest(destination="Goa")  # destination known; group, budget, days, origin missing
+ONE_DAY_DRAFT = PlannerDraft(outbound_option_id=None, return_option_id=None, notes=None, days=[
+    DayPlan(day=1, title="Beach", activities=[Activity(start="10:00", end="12:00", title="Beach walk", effort="easy", suits=[])]),
+])
 
 
 def gemini3_reply(text: str) -> AIMessage:
@@ -59,6 +64,8 @@ def test_graph_asks_each_detail_once_then_plans(fake_llm):
     # Intake keeps extracting the same request, as if the user never answers.
     fake_llm(intake_module, structured=lambda prompt: GOA)
     fake_llm(clarify_module, reply=lambda prompt: gemini3_reply("A question?"))
+    # The 5th turn reaches the Planner: a fake one, which writes a one-day plan without tools (no origin).
+    fake_llm(planner_module, structured=lambda prompt: ONE_DAY_DRAFT)
     graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
     config = {"configurable": {"thread_id": "test"}}
 
@@ -69,7 +76,7 @@ def test_graph_asks_each_detail_once_then_plans(fake_llm):
     # 4 details missing for a plan: each asked once, then the graph moves on.
     assert routes == ["clarify", "clarify", "clarify", "clarify", "plan"]
     assert state["asked"] == ["group_size", "budget", "days", "origin"]
-    assert len(state["messages"]) == 9  # 5 user turns + 4 questions, kept by the checkpointer
+    assert len(state["messages"]) == 10  # 5 user turns + 4 questions + the plan, kept by the checkpointer
 
 
 # ---- integration test: real Gemini ----

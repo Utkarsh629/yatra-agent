@@ -6,7 +6,7 @@ from yatra.graph.state import TripState
 from yatra.models import TripRequest
 
 Detail = Literal["group_size", "budget", "trip_type", "days", "origin"]
-Route = Literal["clarify", "discover", "plan"]
+Route = Literal["clarify", "discover", "plan", "unchanged"]
 
 # Order = the order Clarify asks in. Group size comes before budget because a per-person
 # budget needs it. Discovery doesn't need days (search assumes 4, labeled) or origin.
@@ -31,7 +31,11 @@ def missing_details(request: TripRequest, asked: list[str]) -> list[Detail]:
     return [d for d in needs if not is_known(request, d) and d not in asked]
 
 
-def decide_route(request: TripRequest, asked: list[str]) -> Route:
+def decide_route(request: TripRequest, asked: list[str], planned: TripRequest | None = None) -> Route:
+    """planned: the request the current itinerary was built for (None if there is no itinerary).
+    If nothing changed since then (e.g. the user said "thanks"), re-planning would only burn quota."""
+    if planned is not None and request == planned:  # Pydantic == compares every field
+        return "unchanged"
     if missing_details(request, asked):
         return "clarify"
     if request.destination:
@@ -41,4 +45,5 @@ def decide_route(request: TripRequest, asked: list[str]) -> Route:
 
 def router(state: TripState) -> dict:
     """LangGraph node. Stores the route in state so it shows up in traces (and later in SSE steps)."""
-    return {"route": decide_route(state.get("request") or TripRequest(), state.get("asked", []))}
+    request = state.get("request") or TripRequest()
+    return {"route": decide_route(request, state.get("asked", []), state.get("planned_request"))}

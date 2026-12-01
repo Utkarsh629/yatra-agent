@@ -92,6 +92,15 @@ def test_broken_provider_is_skipped():
     assert result.options and result.options[0].source == "distance_estimate"
 
 
+def test_tool_content_is_compact_for_the_model():
+    content, result = run_search("train", "Delhi", "shimla")
+    assert '"id":"train-delhi-shimla-12311-3a"' in content
+    assert '"then_road_hours"' in content  # Kalka -> Shimla road leg, so the model can time day 1
+    for internal in ("check_live_url", "source", "from_city", "fare_per_person_inr", ": "):
+        assert internal not in content
+    assert result.options[0].check_live_url  # code still gets everything
+
+
 def test_tool_rejects_unknown_destination():
     with pytest.raises(ValueError, match="Unknown destination"):
         run_search("train", "Delhi", "Atlantis")

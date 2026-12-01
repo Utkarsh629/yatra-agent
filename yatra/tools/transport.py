@@ -326,7 +326,11 @@ def search_transport(
 class TransportSearch(BaseModel):
     """Tool inputs. Validated here because the Planner agent (an LLM) fills them in."""
     origin: str = Field(min_length=1, description="City the group starts from")
-    destination: str = Field(min_length=1, description="Destination name exactly as in the trip facts")
+    # A Groq run passed the railhead ("Kalka") instead of the destination; the description says so.
+    destination: str = Field(
+        min_length=1, description="The trip's destination name exactly as in the trip facts (e.g. 'Shimla'), "
+                                  "never a station or airport name",
+    )
 
 
 def run_search(mode: Mode, origin: str, destination: str) -> tuple[str, TransportResult]:
@@ -334,8 +338,20 @@ def run_search(mode: Mode, origin: str, destination: str) -> tuple[str, Transpor
     if found is None:  # run_tool_call turns this into an error message the agent can read
         raise ValueError(f"Unknown destination {destination!r}; use the exact name from the trip facts.")
     result = search_transport(mode, origin, found)
-    # The link is for the user, not the model: leave it out to save tokens.
-    return result.model_dump_json(exclude={"options": {"__all__": {"check_live_url"}}}), result
+    content = {"options": [for_model(option) for option in result.options], "notes": result.assumptions}
+    # separators without spaces: compact JSON, fewer tokens (Groq's free tier allows ~8K tokens/minute)
+    return json.dumps(content, ensure_ascii=False, separators=(",", ":")), result
+
+
+def for_model(option: TransportOption) -> dict:
+    """Only what the Planner needs to choose an option and time day 1. The link, the source and the
+    exact last-mile fare are for code and the user; the model sees the fare only to prefer cheaper ones."""
+    fare = str(option.fare_min_inr) if option.fare_min_inr == option.fare_max_inr else f"{option.fare_min_inr}-{option.fare_max_inr}"
+    compact = {"id": option.id, "name": option.name, "class": option.travel_class, "to": option.to_hub,
+               "departs": option.slot, "hours": option.hours, "fare_inr": fare}
+    if option.last_mile:
+        compact["then_road_hours"] = option.last_mile.hours
+    return {key: value for key, value in compact.items() if value is not None}  # drop unknowns
 
 
 # content_and_artifact: the model reads the JSON text; our code reads the TransportResult object.

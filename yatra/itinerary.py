@@ -144,13 +144,17 @@ def attach_options(
 
 
 def build_itinerary(
-    draft: PlannerDraft, options: list[TransportOption], destination: Destination, request: TripRequest
+    draft: PlannerDraft, options: list[TransportOption], destination: Destination, request: TripRequest,
+    earlier_assumptions: list[str] | None = None,  # None, not []: a mutable default is shared between calls
 ) -> Itinerary:
+    """earlier_assumptions: made before the draft (by the Planner node and the tools), shown first."""
     outbound, return_trip = attach_options(draft, options)
     people, people_note = request.people()
     days = len(draft.days)  # cost what was planned; the Critic checks it against request.days
 
-    assumptions = [people_note] if people_note else []
+    assumptions = list(earlier_assumptions or [])
+    if people_note:
+        assumptions.append(people_note)
     assumptions.append(
         f"Stay, food, local travel and entry fees estimated at ₹{destination.cost_per_person_per_day_inr:,} "
         f"per person per day × {days} days (nights on an overnight train are not deducted)."
@@ -162,5 +166,6 @@ def build_itinerary(
     return Itinerary(
         destination=destination.name, days=draft.days, outbound=outbound, return_trip=return_trip,
         cost=trip_cost(destination, people, days, outbound, return_trip),
-        notes=draft.notes, assumptions=assumptions,
+        # dict.fromkeys drops repeats (two searches can give the same note) and keeps the order
+        notes=draft.notes, assumptions=list(dict.fromkeys(assumptions)),
     )

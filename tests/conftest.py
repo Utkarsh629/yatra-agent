@@ -25,6 +25,15 @@ class FakeLLM:
         return self.reply(prompt)
 
 
+@pytest.fixture(autouse=True)  # autouse: applies to every test without being named
+def no_real_llm_in_unit_tests(request, monkeypatch):
+    """Unit tests run without API keys, so a test that reaches a real model by mistake fails at once
+    ("Missing setting ...") instead of silently spending Gemini/Groq quota. Integration tests keep them."""
+    if request.node.get_closest_marker("integration") is None:
+        for key in ("GOOGLE_API_KEY", "GROQ_API_KEY"):
+            monkeypatch.setenv(key, "")  # require() treats empty as missing
+
+
 @pytest.fixture
 def fake_llm(monkeypatch):
     """Usage: fake_llm(module, structured=..., reply=...) replaces get_llm, get_structured and
