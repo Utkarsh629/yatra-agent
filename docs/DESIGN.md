@@ -117,7 +117,9 @@ Travel data is split by how often it changes: stable data is stored, volatile da
 
 Each data source sits behind one interface (`TransportProvider.search(origin, destination, date)`) with a fallback chain, so a live provider can be added later without touching agent code.
 
-**Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, family_notes, description (embedded).
+**Destination record:** name, state, type (hill / beach / heritage / spiritual / wildlife), best_months, avoid_months, cost_per_person_per_day_inr, nearest_airport, nearest_station, lat, lon, airport_km, station_km, family_notes, description (embedded).
+
+- `lat`/`lon` (the town) feed the distance-based fare estimate. `airport_km` / `station_km` are road km from the nearest airport / long-distance railhead to the town, used for the last-mile leg (e.g. Kalka → Shimla, 80 km); `null` = no such access (Andaman has no railway). A place name and its distance must both be set or both be null (checked in the model).
 
 - Each entry has an `unsure` list naming fields drafted by Claude and not yet spot-checked by the author; a field leaves the list once checked. All costs are labeled estimates.
 - Embeddings: `gemini-embedding-2` at 768 dims. That model takes the task as a text prefix, not `task_type`: stored docs are embedded as `title: {name} | text: {description}`, search queries as `task: search result | query: {text}`.
@@ -136,6 +138,8 @@ CREATE TABLE destinations (
   best_months INT[], avoid_months INT[],   -- 1..12
   cost_per_person_per_day_inr INT,         -- excludes long-distance transport
   nearest_airport TEXT, nearest_station TEXT,
+  lat DOUBLE PRECISION, lon DOUBLE PRECISION,
+  airport_km INT, station_km INT,          -- last-mile road km; NULL = no access
   family_notes TEXT, description TEXT,
   embedding vector(768)
 );

@@ -14,6 +14,12 @@ CREATE TABLE IF NOT EXISTS destinations (
   family_notes TEXT, description TEXT NOT NULL,
   embedding vector(768)
 );
+-- Added on Day 2. ADD COLUMN IF NOT EXISTS keeps the file re-runnable on an existing table.
+-- Nullable at the SQL level because old rows exist; the loader always fills lat/lon.
+ALTER TABLE destinations ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+ALTER TABLE destinations ADD COLUMN IF NOT EXISTS lon DOUBLE PRECISION;
+ALTER TABLE destinations ADD COLUMN IF NOT EXISTS airport_km INT;  -- road km, airport -> destination
+ALTER TABLE destinations ADD COLUMN IF NOT EXISTS station_km INT;  -- road km, railhead -> destination; NULL = no railway
 
 CREATE TABLE IF NOT EXISTS trips (
   id UUID PRIMARY KEY,

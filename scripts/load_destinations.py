@@ -11,15 +11,18 @@ from yatra.models import read_destinations
 UPSERT = """
 INSERT INTO destinations (name, state, type, best_months, avoid_months,
     cost_per_person_per_day_inr, nearest_airport, nearest_station,
-    family_notes, description, embedding)
+    lat, lon, airport_km, station_km, family_notes, description, embedding)
 VALUES (%(name)s, %(state)s, %(type)s, %(best_months)s, %(avoid_months)s,
     %(cost_per_person_per_day_inr)s, %(nearest_airport)s, %(nearest_station)s,
+    %(lat)s, %(lon)s, %(airport_km)s, %(station_km)s,
     %(family_notes)s, %(description)s, %(embedding)s)
 ON CONFLICT (name) DO UPDATE SET
     state = EXCLUDED.state, type = EXCLUDED.type,
     best_months = EXCLUDED.best_months, avoid_months = EXCLUDED.avoid_months,
     cost_per_person_per_day_inr = EXCLUDED.cost_per_person_per_day_inr,
     nearest_airport = EXCLUDED.nearest_airport, nearest_station = EXCLUDED.nearest_station,
+    lat = EXCLUDED.lat, lon = EXCLUDED.lon,
+    airport_km = EXCLUDED.airport_km, station_km = EXCLUDED.station_km,
     family_notes = EXCLUDED.family_notes, description = EXCLUDED.description,
     embedding = EXCLUDED.embedding
 """

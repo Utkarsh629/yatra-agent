@@ -20,6 +20,7 @@ def candidate(name: str, cost: int = 20_000, avoid_months: list[int] | None = No
     return Candidate(
         name=name, state="Test State", type="hill", best_months=[4], avoid_months=avoid_months or [],
         cost_per_person_per_day_inr=1_000, description="A test hill station with views.",
+        lat=11.4, lon=76.7, airport_km=None, station_km=None,
         estimated_ground_cost_inr=cost, unsure=["family_notes"],
     )
 

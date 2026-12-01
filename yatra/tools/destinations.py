@@ -71,7 +71,7 @@ def build_filters(search: DestinationSearch) -> tuple[dict, list[str]]:
 # A NULL parameter switches its filter off, so one query covers every combination.
 SEARCH_SQL = """
 SELECT name, state, type, best_months, avoid_months, cost_per_person_per_day_inr,
-       nearest_airport, nearest_station, family_notes, description,
+       nearest_airport, nearest_station, lat, lon, airport_km, station_km, family_notes, description,
        cost_per_person_per_day_inr * %(people)s * %(days)s AS estimated_ground_cost_inr
 FROM destinations
 WHERE (%(type)s::text IS NULL OR type = %(type)s::text)
@@ -109,6 +109,7 @@ def search_destinations_tool(**fields: Any) -> tuple[str, SearchResult]:
     """Search Indian destinations. Hard filters: type, travel month (skips off-season places)
     and budget. Results come in-season first, then by how well they match the query."""
     result = search_destinations(DestinationSearch(**fields))
-    # "unsure" is our own spot-check bookkeeping; the model doesn't need it.
-    content = result.model_dump_json(exclude={"candidates": {"__all__": {"unsure"}}})
+    # "unsure" is our own spot-check bookkeeping and lat/lon are for transport maths; the model
+    # needs neither, and leaving them out saves tokens.
+    content = result.model_dump_json(exclude={"candidates": {"__all__": {"unsure", "lat", "lon"}}})
     return content, result

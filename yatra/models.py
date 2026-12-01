@@ -24,6 +24,13 @@ class Destination(BaseModel):
     cost_per_person_per_day_inr: int = Field(gt=0)
     nearest_airport: str | None = None
     nearest_station: str | None = None
+    # India's rough bounding box (incl. Andaman and the northeast): catches a swapped lat/lon pair.
+    lat: float = Field(ge=6, le=37)
+    lon: float = Field(ge=68, le=98)
+    # Road km from the nearest airport / long-distance railhead to the destination (the last-mile leg).
+    # No default, so every entry must state it; None = no such access (e.g. no railway to Andaman).
+    airport_km: int | None = Field(ge=0)
+    station_km: int | None = Field(ge=0)
     family_notes: str = ""
     description: str = Field(min_length=20)  # this text gets embedded for search
     unsure: list[str] = []  # fields not yet spot-checked by a human
@@ -33,6 +40,11 @@ class Destination(BaseModel):
         overlap = set(self.best_months) & set(self.avoid_months)
         if overlap:
             raise ValueError(f"{self.name}: months {sorted(overlap)} are both best and avoid")
+        # A distance without a named place (or the reverse) is a data-entry slip.
+        if (self.nearest_airport is None) != (self.airport_km is None):
+            raise ValueError(f"{self.name}: nearest_airport and airport_km must both be set or both be null")
+        if (self.nearest_station is None) != (self.station_km is None):
+            raise ValueError(f"{self.name}: nearest_station and station_km must both be set or both be null")
         unknown = set(self.unsure) - set(Destination.model_fields)
         if unknown:
             raise ValueError(f"{self.name}: 'unsure' names unknown fields {sorted(unknown)}")

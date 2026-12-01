@@ -10,13 +10,19 @@ VALID = {
     "best_months": [12, 1],
     "avoid_months": [7],
     "cost_per_person_per_day_inr": 2000,
+    "nearest_airport": "Testpur airport",
+    "nearest_station": None,
+    "lat": 31.1,
+    "lon": 77.2,
+    "airport_km": 40,
+    "station_km": None,
     "description": "A quiet test hill station with views.",
 }
 
 
 def test_dataset_is_valid():
     destinations = read_destinations()  # raises ValidationError on any bad entry
-    assert len(destinations) >= 15
+    assert len(destinations) >= 30
     names = [d.name for d in destinations]
     assert len(names) == len(set(names)), "duplicate destination names"
 
@@ -32,6 +38,10 @@ def test_valid_destination_passes():
     {"type": "desert"},                         # not one of the 5 types
     {"cost_per_person_per_day_inr": 0},         # cost must be > 0
     {"unsure": ["price"]},                      # not a real field name
+    {"lat": 77.2, "lon": 31.1},                 # lat and lon swapped
+    {"airport_km": -5},                         # distance can't be negative
+    {"airport_km": None},                       # airport named but no distance
+    {"station_km": 20},                         # distance but no station named
 ])
 def test_invalid_destination_rejected(change):
     with pytest.raises(ValidationError):
