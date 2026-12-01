@@ -56,7 +56,12 @@ def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
             f"GROQ_MODEL={groq_model!r} has no strict structured output in langchain-groq. "
             f"Use one of: {', '.join(sorted(GROQ_STRICT_MODELS))}."
         )
-    groq = ChatGroq(model=groq_model, api_key=require("GROQ_API_KEY"), cache=response_cache)
+    groq = ChatGroq(
+        model=groq_model, api_key=require("GROQ_API_KEY"), cache=response_cache,
+        # Reasoning tokens count as output and against Groq's tokens-per-minute limit. Allowed values
+        # depend on the model (gpt-oss: low / medium / high, default medium); unset = Groq's default.
+        reasoning_effort=os.getenv("GROQ_REASONING_EFFORT") or None,
+    )
     if provider == "groq":
         return {"groq": groq}
     gemini = ChatGoogleGenerativeAI(

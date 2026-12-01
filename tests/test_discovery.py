@@ -145,8 +145,13 @@ def test_discovery_restarts_whole_run_on_groq_when_gemini_fails_mid_loop(monkeyp
     def pick_ooty(prompt):
         return DiscoveryResult(picks=[Pick(name="Ooty", reason="r1")])
 
+    def gemini_final_answer(prompt):
+        # The search found places, so the loop stops early (found_places) and Gemini's next call is
+        # the structured final answer: that is where the quota runs out now.
+        raise ModelRateLimitError("429")
+
     monkeypatch.setattr(discovery_module, "get_models", lambda kind: {
-        "gemini": FakeLLM(reply=gemini_reply, structured=pick_ooty),
+        "gemini": FakeLLM(reply=gemini_reply, structured=gemini_final_answer),
         "groq": FakeLLM(reply=groq_reply, structured=pick_ooty),
     })
     result = discovery({"messages": [HumanMessage("hills")], "request": TripRequest(group_size=4)})

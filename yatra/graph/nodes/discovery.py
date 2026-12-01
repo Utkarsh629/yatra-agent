@@ -95,6 +95,12 @@ def keep_valid_picks(
     return kept[:MAX_PICKS], assumptions
 
 
+def found_places(messages: list[AnyMessage]) -> bool:
+    """Discovery's enough() check: stop the tool loop once a search returned at least one place.
+    An empty search keeps the loop going, so the model can retry with relaxed filters."""
+    return any(result.candidates for result in search_results(messages))
+
+
 def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], note: str | None) -> str:
     lines = [note, ""] if note else []
     if not kept:
@@ -127,7 +133,8 @@ def discovery(state: TripState) -> dict:
     conversation, result = run_with_fallback(
         get_models(DISCOVERY_MODEL),
         lambda provider, llm: run_agent_to_schema(
-            provider, llm, [search_destinations_tool], prompt, MAX_TOOL_CALLS, DiscoveryResult, FINAL_ASK
+            provider, llm, [search_destinations_tool], prompt, MAX_TOOL_CALLS, DiscoveryResult, FINAL_ASK,
+            found_places,
         ),
     )
     result = result or DiscoveryResult(picks=[])  # unusable final answer: treat as "nothing fits"

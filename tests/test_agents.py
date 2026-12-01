@@ -3,6 +3,7 @@ from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
+from tests.conftest import FakeLLM
 from yatra.agents import run_tool_agent, run_with_fallback
 
 
@@ -128,3 +129,26 @@ def test_fallback_raises_when_last_provider_fails():
 
     with pytest.raises(ModelRateLimitError):
         run_with_fallback({"gemini": None, "groq": None}, run)
+
+
+# ---- enough(): stop the loop once the results suffice ----
+
+def test_enough_stops_without_an_extra_model_call():
+    replies = iter([AIMessage("", tool_calls=[{"name": "add", "args": {"a": 1, "b": 2}, "id": "1", "type": "tool_call"}])])
+    llm = FakeLLM(reply=lambda prompt: next(replies))  # a 2nd call would raise StopIteration
+    got_a_result = lambda messages: any(isinstance(m, ToolMessage) for m in messages)
+    messages = run_tool_agent(llm, [add], [HumanMessage("1+2?")], max_tool_calls=3, enough=got_a_result)
+    assert messages[-1].content == "3"  # ended on the tool result: no "done" turn
+
+
+def test_planner_enough_needs_a_successful_result_from_every_tool():
+    from yatra.graph.nodes.planner import searched_every_tool
+    from yatra.tools.transport import search_flights_tool, search_trains_tool
+
+    enough = searched_every_tool([search_trains_tool, search_flights_tool])
+    trains = ToolMessage("{}", tool_call_id="1", name="search_trains", status="success")
+    failed_flights = ToolMessage("Tool error", tool_call_id="2", name="search_flights", status="error")
+    flights = ToolMessage("{}", tool_call_id="3", name="search_flights", status="success")
+    assert not enough([trains])
+    assert not enough([trains, failed_flights])  # an error answer doesn't count: the model may retry
+    assert enough([trains, failed_flights, flights])

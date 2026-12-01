@@ -88,6 +88,19 @@ def trip_facts(request: TripRequest, destination: Destination, days: int, pace: 
     return {key: value for key, value in facts.items() if value not in (None, [])}
 
 
+def searched_every_tool(tools: list[BaseTool]):
+    """The Planner's enough() check: stop the tool loop once each offered tool has returned results,
+    instead of spending a model call on a plain-text "done". An error answer (e.g. a station name
+    passed as the destination) doesn't count, so the model still gets to correct itself."""
+    wanted = {tool.name for tool in tools}
+
+    def enough(messages: list[AnyMessage]) -> bool:
+        succeeded = {m.name for m in messages if isinstance(m, ToolMessage) and m.status == "success"}
+        return wanted <= succeeded  # <= on sets: "is a subset of"
+
+    return enough
+
+
 def transport_results(messages: list[AnyMessage]) -> list[TransportResult]:
     """Every TransportResult the tools returned during the run (the artifact the model never sees)."""
     return [m.artifact for m in messages if isinstance(m, ToolMessage) and isinstance(m.artifact, TransportResult)]
@@ -163,7 +176,7 @@ def planner(state: TripState) -> dict:
     conversation, draft = run_with_fallback(
         get_models(PLANNER_MODEL),
         lambda provider, llm: run_agent_to_schema(
-            provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK
+            provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK, searched_every_tool(tools)
         ),
     )
     if draft is None or not draft.days:

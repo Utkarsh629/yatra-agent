@@ -28,11 +28,17 @@ def run_tool_call(tools_by_name: dict[str, BaseTool], call: ToolCall) -> ToolMes
         return ToolMessage(f"Tool error: {error}", tool_call_id=call["id"], status="error")
 
 
+# Called with the conversation so far; True = the tool results are enough to write the final answer.
+Enough = Callable[[list[AnyMessage]], bool]
+
+
 def run_tool_agent(
-    llm: BaseChatModel, tools: list[BaseTool], messages: list[AnyMessage], max_tool_calls: int
+    llm: BaseChatModel, tools: list[BaseTool], messages: list[AnyMessage], max_tool_calls: int,
+    enough: Enough | None = None,
 ) -> list[AnyMessage]:
-    """Let the model call tools until it stops asking or hits max_tool_calls.
-    Returns the full conversation (input + model replies + tool results)."""
+    """Let the model call tools until it stops asking, hits max_tool_calls, or enough() says the
+    results are sufficient. Returns the full conversation (input + model replies + tool results).
+    enough() saves a call: without it, the model needs one more turn just to say "done"."""
     tools_by_name = {tool.name: tool for tool in tools}
     llm_with_tools = llm.bind_tools(tools)
     messages = list(messages)  # copy: don't change the caller's list
@@ -56,7 +62,7 @@ def run_tool_agent(
                 ))
 
         # Every pass through the loop with tool calls uses up at least one call, so this always ends.
-        if calls_made >= max_tool_calls:
+        if calls_made >= max_tool_calls or (enough is not None and enough(messages)):
             return messages
 
 
@@ -64,13 +70,13 @@ def run_tool_agent(
 # that same type (pass DiscoveryResult, get DiscoveryResult back), like <S extends BaseModel> in Java.
 def run_agent_to_schema[S: BaseModel](
     provider: str, llm: BaseChatModel, tools: list[BaseTool], prompt: list[AnyMessage],
-    max_tool_calls: int, schema: type[S], final_ask: str,
+    max_tool_calls: int, schema: type[S], final_ask: str, enough: Enough | None = None,
 ) -> tuple[list[AnyMessage], S | None]:
     """One full agent run on one model: the tool loop, then a structured final answer.
     The final answer uses the same model (no per-call fallback), so providers never mix in one run.
     Returns (conversation, result); result is None if the model's answer stayed unusable."""
     # No tools (e.g. the Planner without an origin): skip the loop, go straight to the answer.
-    conversation = run_tool_agent(llm, tools, prompt, max_tool_calls) if tools else list(prompt)
+    conversation = run_tool_agent(llm, tools, prompt, max_tool_calls, enough) if tools else list(prompt)
     finisher = structured(provider, llm, schema).with_retry(
         retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS,
         wait_exponential_jitter=False,
