@@ -77,7 +77,7 @@ flowchart TD
 | Intake | Single LLM call | Flash-Lite | Turn the message into a `TripRequest` (structured output) |
 | Router | Plain code | — | Required details depend on the route (see F2). Missing and not yet asked → Clarify; no destination → Discovery; else → Planner. One isolated function, swappable for an LLM supervisor later |
 | Clarify | Single LLM call | Flash-Lite | Ask the one most important missing question, in the user's language; fixed fallback question if the call fails |
-| Discovery | Agent (tool loop) | Flash | Tools: search destinations (SQL filters + pgvector), season check. Returns 3–4 ranked options |
+| Discovery | Agent (tool loop, max 3 tool calls) | Flash | Tool: search destinations (SQL filters incl. season + pgvector; no separate season tool, the SQL already excludes avoid-months and ranks best-months first). Returns 3–4 ranked options with reasons. Code then drops any pick not returned by the tool, off-season or over budget |
 | Planner | Agent (tool loop) | Flash | Tools: search trains, search flights, cost calculator. Returns an `Itinerary` |
 | Critic | Code + 1 LLM call | Flash | Code checks budget, days, pacing, overlaps, member coverage; LLM checks sense (e.g. hill-station plan in a heat wave). Max 2 retries, then return best plan with warnings |
 
@@ -100,6 +100,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
 | 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
+| 14 | Agent loop | Hand-written `run_tool_agent(llm, tools, messages, max_tool_calls)` in `yatra/agents.py`, shared by Discovery and Planner; final answer via structured output | `langchain.agents.create_agent` (LangGraph's `create_react_agent` is deprecated) | No new dependency; ~30 lines I can explain line by line; hard cap on tool calls |
 
 ## Data design
 
@@ -164,7 +165,8 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 
 - **Budget filter:** `cost_per_person_per_day_inr × group size × days ≤ 0.7 × budget_total_inr` (about 30% kept for long-distance transport). If days are unknown, 4 are assumed.
 - **Month filter:** excludes destinations whose `avoid_months` contain the travel month, and ranks those whose `best_months` contain it first (in SQL, deterministic), then by embedding similarity.
-- Every assumption (days, the 30% transport share, no month given) is returned with the results and shown to the user.
+- **Group size:** if the user never answers Clarify's group-size question, Discovery assumes 2 people.
+- Every assumption (days, group size, the 30% transport share, no month given) is returned with the results and shown to the user.
 
 **Graph state (`TripState`)**
 
@@ -174,7 +176,7 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | request | `TripRequest`: origin, destination, dates or month, days, group members + needs, budget (total or per person, see decision 13), trip type, vibe (what they want in their own words), pace, transport preference. Intake returns the full updated request each turn, so the user can change or clear a field |
 | route | Next step: clarify / discover / plan |
 | asked | Details Clarify has already asked about; each is asked at most once so an unanswerable question can't loop |
-| candidates | Discovery shortlist |
+| candidates | Discovery's checked picks, best first (the user picks one by number or name; Intake sets `destination`) |
 | itinerary | `Itinerary`: transport to and back, days → activities, stay estimate, assumptions |
 | critique | Problems found by the critic |
 | attempts | Planner retries so far (max 2) |

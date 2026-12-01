@@ -1,0 +1,140 @@
+import json
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from yatra.graph.build import CHECKPOINT_SERDE, build_graph
+from yatra.graph.nodes import discovery as discovery_module
+from yatra.graph.nodes.discovery import (
+    DiscoveryResult, Pick, discovery, format_reply, keep_valid_picks, search_results, trip_facts,
+)
+from yatra.models import Member, TripRequest
+from yatra.tools import destinations as destinations_module
+from yatra.tools.destinations import Candidate, SearchResult, search_destinations_tool
+
+
+def candidate(name: str, cost: int = 20_000, avoid_months: list[int] | None = None) -> Candidate:
+    return Candidate(
+        name=name, state="Test State", type="hill", best_months=[4], avoid_months=avoid_months or [],
+        cost_per_person_per_day_inr=1_000, description="A test hill station with views.",
+        estimated_ground_cost_inr=cost, unsure=["family_notes"],
+    )
+
+
+OOTY, MUNNAR, SHIMLA = candidate("Ooty"), candidate("Munnar"), candidate("Shimla", avoid_months=[12])
+SEARCH = SearchResult(candidates=[OOTY, MUNNAR, SHIMLA], assumptions=["Trip length not given; assumed 4 days."])
+
+
+# ---- unit tests: plain-code parts (no network) ----
+
+def test_trip_facts_assumes_group_of_two_when_unknown():
+    facts, assumptions = trip_facts(TripRequest(budget_per_person_inr=10_000, trip_type="hill"))
+    assert facts == {"group_size": 2, "budget_total_inr": 20_000, "type": "hill"}
+    assert assumptions == ["Group size not given; assumed 2 people."]
+
+
+def test_trip_facts_uses_members_and_skips_unknowns():
+    facts, assumptions = trip_facts(TripRequest(members=[Member(label="Dad"), Member(label="me")], month=12))
+    assert facts["group_size"] == 2 and facts["month"] == 12
+    assert "budget_total_inr" not in facts and "days" not in facts
+    assert assumptions == []
+
+
+def test_keep_valid_picks_applies_code_checks():
+    picks = [
+        Pick(name="Atlantis", reason="made up"),       # not in results
+        Pick(name="shimla", reason="off-season"),      # avoid month 12
+        Pick(name=" ooty ", reason="good"),            # case and spaces don't matter
+        Pick(name="Ooty", reason="duplicate"),
+        Pick(name="Munnar", reason="good too"),
+    ]
+    kept, assumptions = keep_valid_picks(picks, [SEARCH], month=12, budget=None)
+    assert [c.name for _, c in kept] == ["Ooty", "Munnar"]
+    assert kept[0][0].reason == "good"
+    assert assumptions == SEARCH.assumptions * 2  # duplicates are removed when formatting
+
+
+def test_keep_valid_picks_drops_over_budget():
+    # 70% of 25,000 = 17,500 for ground costs; Ooty's estimate is 20,000.
+    kept, _ = keep_valid_picks([Pick(name="Ooty", reason="r")], [SEARCH], month=None, budget=25_000)
+    assert kept == []
+
+
+def test_keep_valid_picks_caps_at_four():
+    many = SearchResult(candidates=[candidate(f"Place {i}") for i in range(6)], assumptions=[])
+    picks = [Pick(name=f"Place {i}", reason="r") for i in range(6)]
+    kept, _ = keep_valid_picks(picks, [many], month=None, budget=None)
+    assert len(kept) == 4
+
+
+def test_format_reply_numbers_labels_and_dedupes():
+    reply = format_reply([(Pick(name="Ooty", reason="Cool in December."), OOTY)], ["A", "A", "B"], note=None)
+    assert "1. Ooty, Test State (hill): about ₹20,000 for the group*" in reply
+    assert "   Cool in December." in reply
+    assert "trains/flights are extra" in reply
+    assert reply.count("- A") == 1 and "- B" in reply
+    assert "Reply with a number" in reply
+
+
+def test_format_reply_when_nothing_fits():
+    reply = format_reply([], [], note="Budget too small for 6 people.")
+    assert reply.startswith("Budget too small for 6 people.")
+    assert "None of the destinations I know fit" in reply
+    assert "Reply with a number" not in reply
+
+
+def test_tool_gives_model_json_and_code_the_object(monkeypatch):
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
+    message = search_destinations_tool.invoke(
+        {"name": "search_destinations", "args": {"query": "hills", "group_size": 4}, "id": "1", "type": "tool_call"}
+    )
+    assert message.artifact is SEARCH
+    content = json.loads(message.content)
+    assert [c["name"] for c in content["candidates"]] == ["Ooty", "Munnar", "Shimla"]
+    assert "unsure" not in content["candidates"][0]
+
+
+def test_search_results_reads_only_tool_artifacts():
+    messages = [HumanMessage("hi"), ToolMessage("{}", tool_call_id="1", artifact=SEARCH), ToolMessage("err", tool_call_id="2")]
+    assert search_results(messages) == [SEARCH]
+
+
+# ---- unit test: the node and graph, with fake LLM and fake search (no network) ----
+
+def test_discovery_node_end_to_end_with_fakes(fake_llm, monkeypatch):
+    monkeypatch.setattr(destinations_module, "search_destinations", lambda search: SEARCH)
+    agent_replies = iter([  # iter(): each next() gives the following reply
+        AIMessage("", tool_calls=[{"name": "search_destinations", "args": {"query": "hills", "group_size": 4},
+                                   "id": "1", "type": "tool_call"}]),
+        AIMessage("Ooty and Munnar look best."),
+    ])
+    fake_llm(
+        discovery_module,
+        reply=lambda prompt: next(agent_replies),
+        structured=lambda prompt: DiscoveryResult(picks=[Pick(name="Ooty", reason="r1"), Pick(name="Atlantis", reason="r2")]),
+    )
+    result = discovery({"messages": [HumanMessage("hills")], "request": TripRequest(group_size=4, trip_type="hill")})
+    assert [c.name for c in result["candidates"]] == ["Ooty"]  # Atlantis was invented: dropped
+    assert "1. Ooty" in result["messages"][0].content
+    assert "assumed 4 days" in result["messages"][0].content
+
+
+# ---- integration tests: real Gemini + Neon ----
+
+@pytest.mark.integration
+def test_hill_station_in_december_then_pick_first():
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
+    config = {"configurable": {"thread_id": "discovery-test"}}
+
+    state = graph.invoke({"messages": [HumanMessage("Hill station in December, ₹60k for 4")]}, config)
+    print(state["messages"][-1].text)  # visible with pytest -s: judge the reasons yourself
+    assert state["route"] == "discover"
+    candidates = state["candidates"]
+    assert 3 <= len(candidates) <= 4
+    assert all(c.type == "hill" and 12 not in c.avoid_months for c in candidates)
+
+    state = graph.invoke({"messages": [HumanMessage("pehla wala")]}, config)
+    assert state["request"].destination.lower() == candidates[0].name.lower()
+    assert state["route"] == "clarify"  # planning also needs days and origin
+    assert state["asked"][-1] == "days"

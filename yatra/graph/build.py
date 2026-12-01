@@ -6,14 +6,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from yatra.graph.nodes.clarify import clarify
+from yatra.graph.nodes.discovery import discovery
 from yatra.graph.nodes.intake import intake
 from yatra.graph.router import router
 from yatra.graph.state import TripState
 from yatra.models import Member, TripRequest
+from yatra.tools.destinations import Candidate
 
 # Checkpointers must only rebuild types they trust (loading arbitrary classes can run code).
 # LangGraph's own types (messages etc.) are always allowed; this adds ours. Pass to every checkpointer.
-CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[TripRequest, Member])
+CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[TripRequest, Member, Candidate])
 
 
 def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:
@@ -22,13 +24,16 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_node("intake", intake)
     builder.add_node("router", router)
     builder.add_node("clarify", clarify)
+    builder.add_node("discovery", discovery)
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "router")
     # The path map keys are the router's routes; values are the node to run next.
-    # shortcut: discover and plan end the turn until the Discovery and Planner nodes exist.
+    # shortcut: plan ends the turn until the Planner node exists.
     builder.add_conditional_edges(
-        "router", lambda state: state["route"], {"clarify": "clarify", "discover": END, "plan": END}
+        "router", lambda state: state["route"], {"clarify": "clarify", "discover": "discovery", "plan": END}
     )
-    builder.add_edge("clarify", END)  # the question is this turn's reply; the user's answer starts the next turn
+    # Both replies end the turn: the user answers the question, or picks a destination.
+    builder.add_edge("clarify", END)
+    builder.add_edge("discovery", END)
     return builder.compile(checkpointer=checkpointer)

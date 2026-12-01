@@ -23,6 +23,9 @@ The details known so far are below as JSON. Return the FULL updated request:
 - keep earlier values unless the user changes or removes them;
 - set a field to null if the user takes it back (e.g. "no budget limit");
 - never guess: leave a field null if the user hasn't said it.
+- take values only from the USER's messages. Assumptions in the assistant's replies (e.g. "assumed
+  4 days") are not facts the user gave. A pick from the assistant's numbered list ("pehla wala",
+  "option 2") does set destination to that place.
 
 Rules:
 - Amounts are rupees: "30k" = 30000, "1.5 lakh" = 150000.

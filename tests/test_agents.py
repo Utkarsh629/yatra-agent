@@ -1,0 +1,93 @@
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+
+from yatra.agents import run_tool_agent
+
+
+@tool
+def add(a: int, b: int) -> int:
+    """Add two numbers."""
+    return a + b
+
+
+@tool
+def broken(x: int) -> int:
+    """Always fails."""
+    raise RuntimeError("database down")
+
+
+class ScriptedLLM:
+    """Replies from a fixed list, one per call, and records what it was sent."""
+    def __init__(self, replies: list[AIMessage]):
+        self.replies = list(replies)
+        self.calls = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        self.calls += 1
+        return self.replies.pop(0)
+
+
+def call(name: str, args: dict, call_id: str) -> dict:
+    return {"name": name, "args": args, "id": call_id, "type": "tool_call"}
+
+
+def tool_messages(messages):
+    return [m for m in messages if isinstance(m, ToolMessage)]
+
+
+def test_answer_without_tools_stops_after_one_call():
+    llm = ScriptedLLM([AIMessage("done")])
+    messages = run_tool_agent(llm, [add], [HumanMessage("hi")], max_tool_calls=3)
+    assert [m.content for m in messages] == ["hi", "done"]
+    assert llm.calls == 1
+
+
+def test_tool_result_goes_back_to_model():
+    llm = ScriptedLLM([AIMessage("", tool_calls=[call("add", {"a": 1, "b": 2}, "1")]), AIMessage("it's 3")])
+    messages = run_tool_agent(llm, [add], [HumanMessage("1+2?")], max_tool_calls=3)
+    assert tool_messages(messages)[0].content == "3"
+    assert tool_messages(messages)[0].tool_call_id == "1"
+    assert messages[-1].content == "it's 3"
+
+
+def test_stops_at_the_cap_even_if_model_keeps_calling():
+    llm = ScriptedLLM([AIMessage("", tool_calls=[call("add", {"a": 1, "b": 1}, str(i))]) for i in range(10)])
+    messages = run_tool_agent(llm, [add], [HumanMessage("loop")], max_tool_calls=3)
+    assert llm.calls == 3
+    assert len(tool_messages(messages)) == 3
+    assert all(m.status == "success" for m in tool_messages(messages))
+
+
+def test_calls_over_the_cap_in_one_reply_get_an_error_answer():
+    llm = ScriptedLLM([AIMessage("", tool_calls=[call("add", {"a": 1, "b": 1}, "1"), call("add", {"a": 2, "b": 2}, "2")])])
+    messages = run_tool_agent(llm, [add], [HumanMessage("two at once")], max_tool_calls=1)
+    first, second = tool_messages(messages)
+    assert first.status == "success" and second.status == "error"
+    assert second.tool_call_id == "2"  # every tool call still gets an answer
+
+
+def test_tool_failures_become_error_messages():
+    llm = ScriptedLLM([
+        AIMessage("", tool_calls=[
+            call("broken", {"x": 1}, "1"),          # tool raises
+            call("nope", {}, "2"),                  # unknown tool
+            call("add", {"a": "not a number"}, "3"),  # invalid arguments
+        ]),
+        AIMessage("sorry, tools failed"),
+    ])
+    # Failed calls count toward the cap too (else bad arguments could loop forever), so leave room for 4.
+    messages = run_tool_agent(llm, [add, broken], [HumanMessage("try")], max_tool_calls=4)
+    results = tool_messages(messages)
+    assert [m.status for m in results] == ["error", "error", "error"]
+    assert "database down" in results[0].content
+    assert "Unknown tool" in results[1].content
+    assert messages[-1].content == "sorry, tools failed"  # the model got to respond
+
+
+def test_callers_list_is_not_changed():
+    original = [HumanMessage("hi")]
+    run_tool_agent(ScriptedLLM([AIMessage("done")]), [add], original, max_tool_calls=3)
+    assert len(original) == 1

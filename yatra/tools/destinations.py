@@ -1,5 +1,8 @@
 """Destination search: hard filters in SQL, then rank the survivors by meaning (pgvector)."""
 
+from typing import Any
+
+from langchain_core.tools import tool
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
@@ -96,3 +99,16 @@ def search_destinations(search: DestinationSearch) -> SearchResult:
         candidates=[Candidate.model_validate(row) for row in rows],
         assumptions=assumptions,
     )
+
+
+# The agent-facing version. LangChain validates the model's arguments against DestinationSearch
+# and passes them as keyword arguments (**fields collects them into a dict).
+# content_and_artifact: the model reads the JSON text; our code reads the SearchResult object.
+@tool("search_destinations", args_schema=DestinationSearch, response_format="content_and_artifact")
+def search_destinations_tool(**fields: Any) -> tuple[str, SearchResult]:
+    """Search Indian destinations. Hard filters: type, travel month (skips off-season places)
+    and budget. Results come in-season first, then by how well they match the query."""
+    result = search_destinations(DestinationSearch(**fields))
+    # "unsure" is our own spot-check bookkeeping; the model doesn't need it.
+    content = result.model_dump_json(exclude={"candidates": {"__all__": {"unsure"}}})
+    return content, result

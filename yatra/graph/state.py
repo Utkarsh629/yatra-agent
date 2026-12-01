@@ -6,6 +6,7 @@ from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
 from yatra.models import TripRequest
+from yatra.tools.destinations import Candidate
 
 
 # TypedDict = a dict with declared keys and value types (LangGraph's usual state shape).
@@ -15,3 +16,4 @@ class TripState(TypedDict, total=False):  # total=False: keys may be absent, rea
     request: TripRequest  # no reducer: a node's value replaces the old one
     route: str  # "clarify" | "discover" | "plan", set by the router
     asked: list[str]  # details Clarify already asked about; each is asked at most once
+    candidates: list[Candidate]  # Discovery's checked picks, best first
