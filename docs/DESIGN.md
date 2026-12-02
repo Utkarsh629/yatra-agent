@@ -342,7 +342,10 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI â
 
 **Day 4 â€” Evals and presentation**
 
-- [ ] 15 eval trips + baseline; record numbers in `eval_runs`
+- [ ] 15 eval trips + baseline; record numbers in `eval_runs` (first)
+- [ ] Eval cases from real use: reply language doesn't match the user's (English in, Hinglish out); the Kalka repeat-check false positive; Hyderabad coverage (now in the dataset)
+- [ ] Admins (`ADMIN_EMAILS`) skip the daily limit
+- [ ] Cerebras as the primary provider (Cerebras â†’ Groq â†’ Gemini, same `gpt-oss-120b` model); check its per-minute limits first
 - [ ] README: architecture diagram, decisions, numbers, future scope
 - [ ] 60-second demo video; final resume bullets with real numbers
 
@@ -364,6 +367,7 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI â
 - Tools exposed as MCP servers
 - Email notifications for access requests (to the admin) and approvals (to the requester); an admin page instead of `scripts/access.py`
 - LLM-as-judge quality evals; maps view
+- Open-world mode: destinations outside the dataset, clearly labelled "AI-estimated"
 - Travel time between activities isn't modelled or checked: only overlaps are, so two far-apart places back to back pass the Critic (only the LLM review may catch it)
 
 **Interview talking points**
