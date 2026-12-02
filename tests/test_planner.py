@@ -3,10 +3,10 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
 from yatra.graph.nodes import planner as planner_module
-from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, leg_text, plan_setup, plan_unchanged, \
+from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_setup, plan_unchanged, \
     planner, tools_for
 from yatra.graph.router import decide_route
-from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft
+from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft, leg_text
 from yatra.models import Member, TripRequest, destinations_by_name
 from yatra.tools.transport import LastMile, TransportOption, flights_url
 

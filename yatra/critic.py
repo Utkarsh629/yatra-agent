@@ -21,6 +21,11 @@ class Problem(BaseModel):
     fixable: bool = True  # False: no change to the plan can fix it (skip retries, explain instead)
 
 
+# The push-back for an unfixable plan, shared by finalize's reply and the itinerary event (the UI banner).
+UNFIXABLE_HEADLINE = "This trip can't fit your budget."
+UNFIXABLE_SUGGESTION = "You could raise the budget, shorten the trip, take fewer people, or pick a cheaper destination."
+
+
 def fail(check: str, message: str, fixable: bool = True) -> Problem:
     return Problem(severity="fail", check=check, message=message, fixable=fixable)
 

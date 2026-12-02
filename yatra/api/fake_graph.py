@@ -2,7 +2,8 @@
 tested with no LLM calls and no database. It streams the same events as the real graph.
 
 What the message says picks the route: "ask..." → a clarifying question; "plan..." or a pick
-number (1-4) → a plan; anything else → destination picks.
+number (1-4) → a plan; "tiny budget" anywhere → a plan on a ₹5,000 budget, which the real Critic
+check finds unfixable (for the over-budget banner); anything else → destination picks.
 
 Nothing here is made up about a place: picks, costs, fares and problems come from the real data
 files and the real plain-code functions. Only the activity titles are placeholders, labeled fake."""
@@ -29,10 +30,13 @@ from yatra.tools.transport import search_transport
 PAUSE_S = 0.5  # long enough to watch the steps stream in the UI
 PLACES = ("shimla", "mussoorie", "nainital")
 TRIP = TripRequest(origin="Delhi", destination="Shimla", days=3, group_size=4, budget_total_inr=60_000)
+TINY_TRIP = TRIP.model_copy(update={"budget_total_inr": 5_000})  # far below Shimla's ground cost alone
 
 
 def fake_route(text: str) -> str:
     lowered = text.strip().lower()
+    if "tiny budget" in lowered:
+        return "plan"
     if lowered.startswith("ask"):
         return "clarify"
     if lowered.startswith("plan") or re.fullmatch(r"[1-4]", lowered):  # fullmatch: the whole text
@@ -41,7 +45,8 @@ def fake_route(text: str) -> str:
 
 
 def router(state: TripState) -> dict:
-    return {"route": fake_route(state["messages"][-1].text), "request": TRIP}
+    text = state["messages"][-1].text
+    return {"route": fake_route(text), "request": TINY_TRIP if "tiny budget" in text.lower() else TRIP}
 
 
 def clarify(state: TripState) -> dict:
@@ -83,10 +88,11 @@ def planner(state: TripState) -> dict:
     shimla = destinations_by_name()["shimla"]
     report_step(f"Planning your trip to {shimla.name}…")
     time.sleep(PAUSE_S)
-    report({"tool": "search_trains", "args": {"origin": TRIP.origin, "destination": shimla.name}})
-    options = search_transport("train", TRIP.origin, shimla).options
+    request = state["request"]
+    report({"tool": "search_trains", "args": {"origin": request.origin, "destination": shimla.name}})
+    options = search_transport("train", request.origin, shimla).options
     time.sleep(PAUSE_S)
-    itinerary = build_itinerary(fake_draft(options), options, shimla, TRIP)
+    itinerary = build_itinerary(fake_draft(options), options, shimla, request)
     return {"itinerary": itinerary, "transport_options": options}
 
 
@@ -94,7 +100,7 @@ def critic(state: TripState) -> dict:
     report_step("Checking the plan…")
     time.sleep(PAUSE_S)
     itinerary = state["itinerary"]
-    problems = check_itinerary(itinerary, TRIP, destinations_by_name()["shimla"], state["transport_options"])
+    problems = check_itinerary(itinerary, state["request"], destinations_by_name()["shimla"], state["transport_options"])
     return {"critique": problems, "best_itinerary": itinerary, "best_critique": problems}
 
 

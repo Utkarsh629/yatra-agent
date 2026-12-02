@@ -60,7 +60,7 @@ export default function App() {
     <div className="min-h-dvh">
       <ServerBanner />
       <header className="border-b border-line">
-        <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
           <h1 className="text-xl font-semibold tracking-tight">Yatra</h1>
           <p className="mr-auto truncate text-sm text-muted">
             <span className="sr-only">Signed in as </span>{session.name}
@@ -69,7 +69,7 @@ export default function App() {
           <button type="button" onClick={signOut} className={quietButton}>Log out</button>
         </div>
       </header>
-      <main className="mx-auto max-w-2xl px-4 pt-6">
+      <main className="mx-auto max-w-6xl px-4 pt-6">
         <ChatPanel key={chatKey} token={session.token} onUnauthorized={signOut} />
       </main>
     </div>

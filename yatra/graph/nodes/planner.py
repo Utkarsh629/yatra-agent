@@ -11,15 +11,14 @@ from yatra.agents import FINAL_ATTEMPTS, run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
 from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
-    light_day_limit,
+    leg_text, light_day_limit,
 )
 from yatra.llm import get_models, get_structured, is_bad_generation, log_failure
 from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.progress import report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportOption, TransportResult, assumed_departure, flights_url, for_model, mode_label,
-    search_flights_tool, search_trains_tool,
+    TransportResult, for_model, search_flights_tool, search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,38 +124,6 @@ def transport_results(messages: list[AnyMessage]) -> list[TransportResult]:
     return [m.artifact for m in messages if isinstance(m, ToolMessage) and isinstance(m.artifact, TransportResult)]
 
 
-def fare_text(option: TransportOption) -> str:
-    if option.fare_min_inr == option.fare_max_inr:
-        return f"₹{option.fare_min_inr:,}"
-    return f"₹{option.fare_min_inr:,}–{option.fare_max_inr:,}"
-
-
-def leg_text(label: str, option: TransportOption | None, back: bool = False) -> list[str]:
-    """Options are always searched origin -> destination; back=True reads one in reverse (the
-    road leg first, then the train or flight from the hub home)."""
-    if option is None:
-        return [f"{label}: not priced (no data)."]
-    travel_class = f", {option.travel_class}" if option.travel_class else ""
-    departs = f", departs {option.slot or assumed_departure(option)}"
-    route = f"from {option.to_hub} to {option.from_city}" if back else f"to {option.to_hub}"
-    main = (f"{option.name}{travel_class}{departs}, about {option.hours:g} h {route}, "
-            f"{fare_text(option)} per person (estimated).")
-    road = option.last_mile
-    label = f"{label} by {mode_label(option.mode, road.km if road else None)}"
-    if road is None:
-        lines = [f"{label}: {main}"]
-    else:
-        road_text = f"about {road.km} km by road (~{road.hours:g} h, ₹{road.fare_per_person_inr:,} per person, estimated)"
-        if back:
-            lines = [f"{label}: first {road_text} to {option.to_hub}.", f"  Then {main}"]
-        else:
-            lines = [f"{label}: {main}", f"  Then {road_text}."]
-    # The flights link searches origin -> destination; the IRCTC link has no direction.
-    url = flights_url(option.to_hub, option.from_city) if back and option.mode == "flight" else option.check_live_url
-    lines.append(f"  Check live prices: {url}")
-    return lines
-
-
 def format_itinerary(itinerary: Itinerary) -> str:
     cost = itinerary.cost
     lines = [f"{itinerary.destination}: {cost.days}-day plan for {cost.people}\n"]
@@ -167,9 +134,7 @@ def format_itinerary(itinerary: Itinerary) -> str:
         for a in day.activities:
             suits = f", suits {', '.join(a.suits)}" if a.suits else ""
             lines.append(f"  {a.start}–{a.end} {a.title} ({a.effort}{suits})")
-    per_person = (f"₹{cost.per_person_min_inr:,}" if cost.per_person_min_inr == cost.per_person_max_inr
-                  else f"₹{cost.per_person_min_inr:,}–{cost.per_person_max_inr:,}")
-    lines.append(f"\nCost: about {per_person} per person; {cost.total_text()}.")
+    lines.append(f"\nCost: {cost.per_person_text()}; {cost.total_text()}.")
     if itinerary.notes:
         lines.append(f"Notes: {itinerary.notes}")
     lines.append("Assumptions:")

@@ -7,7 +7,7 @@ import logging
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from yatra.critic import Problem, check_itinerary, fail, warn
+from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem, check_itinerary, fail, warn
 from yatra.graph.nodes.planner import MAX_FIX_ATTEMPTS, find_destination, format_itinerary
 from yatra.graph.state import TripState
 from yatra.itinerary import Itinerary
@@ -118,9 +118,9 @@ def finalize(state: TripState) -> dict:
 
     lines = []
     if unfixable:  # push back first (the impossible-request case), then still be useful
-        lines.append("This trip can't fit your budget.")
+        lines.append(UNFIXABLE_HEADLINE)
         lines.extend(p.message for p in unfixable)
-        lines.append("You could raise the budget, shorten the trip, take fewer people, or pick a cheaper destination.\n")
+        lines.append(UNFIXABLE_SUGGESTION + "\n")
         lines.append("If you can stretch the budget:\n")
     lines.append(format_itinerary(itinerary))
     # Fails still open after the retries are shown like warnings: the user decides.

@@ -5,7 +5,8 @@ An event is {"event": name, "data": payload}:
   route       the router's decision (the API counts discover/plan runs against the daily limit)
   reply       the AI message text; every turn ends with one
   candidates  Discovery's checked picks
-  itinerary   the plan finalize showed: itinerary, open problems, unfixable flag, cost text
+  itinerary   the plan finalize showed: itinerary, open problems, unfixable flag + push-back text,
+              and display text built in Python (cost per person and total, each transport leg)
   error       the turn failed; the user should try again
 """
 
@@ -17,8 +18,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 
-from yatra.critic import Problem
-from yatra.itinerary import Itinerary
+from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem
+from yatra.itinerary import Itinerary, leg_view
 from yatra.llm import log_failure
 
 logger = logging.getLogger(__name__)
@@ -41,11 +42,18 @@ def tool_step(name: str, args: dict) -> str:
 
 
 def itinerary_event(itinerary: Itinerary, problems: list[Problem]) -> Event:
+    unfixable = any(p.severity == "fail" and not p.fixable for p in problems)  # same rule as finalize
     return event("itinerary", {
         "itinerary": itinerary.model_dump(mode="json"),  # mode="json": plain JSON types only
         "problems": [problem.model_dump() for problem in problems],
-        "unfixable": any(p.severity == "fail" and not p.fixable for p in problems),  # same rule as finalize
-        "cost_text": itinerary.cost.total_text(),  # money text stays in Python
+        "unfixable": unfixable,
+        # Same words as finalize's reply; None when the plan fits.
+        "unfixable_text": {"headline": UNFIXABLE_HEADLINE, "suggestion": UNFIXABLE_SUGGESTION} if unfixable else None,
+        # Money and leg text stay in Python, so the UI shows exactly what the terminal shows.
+        "cost_text": itinerary.cost.total_text(),
+        "per_person_text": itinerary.cost.per_person_text(),
+        "legs": [leg_view("Getting there", itinerary.outbound).model_dump(),
+                 leg_view("Coming back", itinerary.return_trip, back=True).model_dump()],
     })
 
 

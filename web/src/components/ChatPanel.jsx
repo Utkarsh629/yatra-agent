@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, streamChat } from '../api.js'
 import Composer from './Composer.jsx'
+import ItineraryPanel from './ItineraryPanel.jsx'
 import MessageList from './MessageList.jsx'
 
 const DROPPED = 'The connection dropped before the answer arrived. Send your message again to continue this chat.'
@@ -10,16 +11,20 @@ const EXAMPLES = [
   'Goa jaana hai 4 din, budget 30k, 2 log, Mumbai se',
 ]
 
-// Owns one chat: its messages, its server thread id, and the turn in progress.
+// Owns one chat: its messages, its server thread id, the turn in progress, and which plan is shown.
+// Wide screens (lg) show the chat and the plan side by side; narrow ones switch between them.
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
 export default function ChatPanel({ token, onUnauthorized }) {
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [shownPlanId, setShownPlanId] = useState(null) // the turn whose plan the panel shows
+  const [view, setView] = useState('chat') // narrow screens only: 'chat' or 'plan'
   // Refs hold values that must not trigger a re-render: the thread id is only read when sending.
   const threadId = useRef(null)
   const controller = useRef(null)
   const inputRef = useRef(null)
+  const planHeadingRef = useRef(null)
 
   // Leaving the chat (log out, new chat) cancels a turn still streaming.
   useEffect(() => () => controller.current?.abort(), [])
@@ -52,11 +57,15 @@ export default function ChatPanel({ token, onUnauthorized }) {
           answered = true
           updateTurn(turnId, (m) => ({ text: m.text ? `${m.text}\n\n${data}` : data }))
         } else if (event === 'candidates') updateTurn(turnId, () => ({ candidates: data }))
+        else if (event === 'itinerary') {
+          updateTurn(turnId, () => ({ plan: data })) // each turn keeps its own plan
+          setShownPlanId(turnId) // a new plan replaces the one in the panel
+        }
         else if (event === 'error') {
           answered = true
           updateTurn(turnId, () => ({ text: data, error: true }))
         }
-        // 'route' is for the server's daily count; 'itinerary' gets its own panel in step 25.
+        // 'route' is only for the server's daily count.
       }
       if (!answered) updateTurn(turnId, () => ({ text: DROPPED, error: true })) // the stream just ended
     } catch (error) {
@@ -81,39 +90,73 @@ export default function ChatPanel({ token, onUnauthorized }) {
     }
   }
 
+  // requestAnimationFrame: focus after React has shown the new view (a hidden element can't take focus).
+  function showPlan(turnId) {
+    setShownPlanId(turnId)
+    setView('plan')
+    requestAnimationFrame(() => planHeadingRef.current?.focus())
+  }
+
+  function backToChat() {
+    setView('chat')
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const shownPlan = messages.find((m) => m.id === shownPlanId)?.plan
+
   // Put the cursor back in the box once a turn finishes.
   useEffect(() => {
     if (!streaming) inputRef.current?.focus()
   }, [streaming])
 
   return (
-    <div className="flex flex-col gap-6">
-      {messages.length === 0 ? (
-        <section aria-labelledby="start-heading" className="space-y-3">
-          <h2 id="start-heading" className="text-lg font-medium">Where do you want to go?</h2>
-          <p className="text-muted">
-            Say who's travelling, from where, your budget and the kind of place. English or Hinglish both work.
+    // Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
+    // keeps streaming and the draft survives while the plan is open.
+    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
+      <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
+        {messages.length === 0 ? (
+          <section aria-labelledby="start-heading" className="space-y-3">
+            <h2 id="start-heading" className="text-lg font-medium">Where do you want to go?</h2>
+            <p className="text-muted">
+              Say who's travelling, from where, your budget and the kind of place. English or Hinglish both work.
+            </p>
+            <p id="examples-label" className="pt-2 text-sm font-medium text-muted">Try:</p>
+            {/* Full width on mobile; from sm up each button is only as wide as its text. */}
+            <ul aria-labelledby="examples-label" className="flex flex-col gap-2 sm:items-start">
+              {EXAMPLES.map((example) => (
+                <li key={example} className="w-full sm:w-auto">
+                  <button type="button" onClick={() => { setDraft(example); inputRef.current?.focus() }}
+                    className="flex w-full items-center justify-between gap-3 rounded-md bg-accent/10 px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto">
+                    {example}
+                    <span aria-hidden="true" className="text-accent">→</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : (
+          <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}
+            onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} />
+        )}
+        <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
+          disabled={streaming} inputRef={inputRef} />
+      </div>
+
+      {/* The plan column scrolls on its own beside the chat; tabIndex 0 lets keyboard users scroll it. */}
+      <aside aria-label="Trip plan" tabIndex={0}
+        className={`${view === 'plan' ? 'block' : 'hidden'} pb-8 focus-visible:outline-2 focus-visible:outline-accent lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pr-2`}>
+        <button type="button" onClick={backToChat}
+          className="mb-4 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden">
+          <span aria-hidden="true">← </span>Back to chat
+        </button>
+        {shownPlan ? (
+          <ItineraryPanel plan={shownPlan} headingRef={planHeadingRef} />
+        ) : (
+          <p className="rounded-md border border-dashed border-line p-6 text-center text-muted">
+            Your day-by-day plan will appear here.
           </p>
-          <p id="examples-label" className="pt-2 text-sm font-medium text-muted">Try:</p>
-          {/* Full width on mobile; from sm up each button is only as wide as its text. */}
-          <ul aria-labelledby="examples-label" className="flex flex-col gap-2 sm:items-start">
-            {EXAMPLES.map((example) => (
-              <li key={example} className="w-full sm:w-auto">
-                <button type="button" onClick={() => { setDraft(example); inputRef.current?.focus() }}
-                  className="flex w-full items-center justify-between gap-3 rounded-md bg-accent/10 px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto">
-                  {example}
-                  <span aria-hidden="true" className="text-accent">→</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : (
-        <MessageList messages={messages} streaming={streaming}
-          onPick={(name) => send(`Plan a trip to ${name}`)} />
-      )}
-      <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
-        disabled={streaming} inputRef={inputRef} />
+        )}
+      </aside>
     </div>
   )
 }

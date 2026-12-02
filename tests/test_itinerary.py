@@ -2,7 +2,9 @@ import pytest
 from pydantic import ValidationError
 
 from yatra.graph.build import CHECKPOINT_SERDE
-from yatra.itinerary import Activity, DayPlan, PlannerDraft, attach_options, build_itinerary, trip_cost
+from yatra.itinerary import (
+    Activity, DayPlan, LegView, PlannerDraft, TripCost, attach_options, build_itinerary, leg_view, trip_cost,
+)
 from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import LastMile, TransportOption
 
@@ -125,3 +127,30 @@ def test_llm_never_writes_money():
 def test_itinerary_survives_checkpoint_serializer():
     itinerary = build_itinerary(draft(), [TRAIN], HILLPUR, TripRequest(group_size=3))
     assert CHECKPOINT_SERDE.loads_typed(CHECKPOINT_SERDE.dumps_typed(itinerary)) == itinerary
+
+
+def cost_with(per_person_min: int, per_person_max: int) -> TripCost:
+    return TripCost(people=2, days=3, transport_per_person_min_inr=0, transport_per_person_max_inr=0,
+                    ground_per_person_inr=0, per_person_min_inr=per_person_min, per_person_max_inr=per_person_max,
+                    total_min_inr=2 * per_person_min, total_max_inr=2 * per_person_max, excludes=[])
+
+
+def test_per_person_text():
+    assert cost_with(12_500, 12_500).per_person_text() == "about ₹12,500 per person"
+    assert cost_with(12_500, 15_000).per_person_text() == "about ₹12,500–15,000 per person"
+
+
+def test_leg_view_for_the_ui():
+    assert leg_view("Getting there", None) == LegView(
+        title="Getting there", lines=["not priced (no data)."], source_text=None, check_url=None)
+    option = TransportOption(
+        id="t", mode="train", name="Test Express", from_city="Bengaluru", to_hub="Goa", hours=12,
+        fare_min_inr=700, fare_max_inr=700, source="curated", check_live_url="https://example.com",
+        last_mile=LastMile(km=30, fare_per_person_inr=300, hours=1),
+    )
+    back = leg_view("Coming back", option, back=True)
+    assert back.title == "Coming back by train" and back.source_text == "Fare from our route list"
+    assert back.lines[0].startswith("first about 30 km by road") and back.lines[1].startswith("Then Test Express")
+    assert back.check_url == "https://example.com"
+    assert leg_view("Getting there", option.model_copy(update={"source": "distance_estimate"})).source_text \
+        == "Estimated from distance"

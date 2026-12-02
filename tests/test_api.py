@@ -58,7 +58,7 @@ def names(events: list[tuple[str, object]]) -> list[str]:
 
 @pytest.mark.parametrize("text, route", [
     ("ask me something", "clarify"), ("Plan it", "plan"), ("2", "plan"), ("hill station in December", "discover"),
-    ("12 days", "discover"),
+    ("12 days", "discover"), ("Shimla on a tiny budget", "plan"),
 ])
 def test_fake_route(text, route):
     assert fake_route(text) == route
@@ -174,3 +174,24 @@ def test_trips_are_private(client):
     assert client.get(f"/api/trips/{trip_id}", headers=login(client, "Ravi")).status_code == 404
     assert client.get(f"/api/trips/{trip_id}").status_code == 401
     assert client.get("/api/trips/not-a-uuid", headers=login(client)).status_code == 422
+
+
+def test_plan_event_carries_display_text_from_python(client):
+    plan = chat(client, "plan it")[-1][1]
+    assert plan["per_person_text"].startswith("about ₹") and plan["per_person_text"].endswith("per person")
+    going, back = plan["legs"]
+    assert going["title"].startswith("Getting there by") and back["title"].startswith("Coming back by")
+    assert going["check_url"].startswith("https://") and going["source_text"]
+    assert plan["unfixable"] is False and plan["unfixable_text"] is None
+
+
+def test_tiny_budget_gives_an_unfixable_plan(client):
+    """Fake mode's demo of the over-budget banner: the real Critic check on a ₹5,000 budget."""
+    events = chat(client, "Shimla on a tiny budget")
+    reply, plan = events[-2][1], events[-1][1]
+    assert plan["unfixable"] is True
+    assert plan["unfixable_text"]["headline"] == "This trip can't fit your budget."
+    assert "raise the budget" in plan["unfixable_text"]["suggestion"]
+    over = [p for p in plan["problems"] if p["severity"] == "fail" and not p["fixable"]]
+    assert over and over[0]["check"] == "budget"
+    assert reply.startswith(plan["unfixable_text"]["headline"])  # the chat reply says the same
