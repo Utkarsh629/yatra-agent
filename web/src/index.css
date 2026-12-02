@@ -1,7 +1,11 @@
 @import "tailwindcss";
 
 /* The app's colours. Components use these names (bg-surface, text-ink, bg-accent...), never raw hex,
-   so the palette changes in one place. Contrast on surface: ink 16:1, muted 5.5:1, accent 7:1. */
+   so the palette changes in one place. Measured contrast (WCAG):
+   on surface: ink 16:1, muted 5.6:1, accent 7.4:1, marigold-ink 7.1:1;
+   on marigold-soft: ink 14.9:1, marigold-ink 6.4:1, muted 5.0:1.
+   Marigold itself (2.1:1) is decoration only (dots, rules); where a marigold mark shows state it
+   gets a marigold-strong edge (4.4:1, above the 3:1 needed for non-text marks). */
 @theme {
   --color-surface: #fbf9f5;
   --color-raised: #ffffff;
@@ -13,8 +17,35 @@
   --color-danger: #a1271b;
   --color-danger-soft: #fbeae7;
   --color-notice: #fdf3dc;
+  /* The warm second accent: marigold, for highlights (current step, pick badges, cost per person). */
+  --color-marigold: #e8a21a;
+  --color-marigold-strong: #a8650a;
+  --color-marigold-soft: #fcebc6;
+  --color-marigold-ink: #7f4706;
+
+  /* Wordmark and headings only; body text keeps the system font. Self-hosted via @fontsource. */
+  --font-display: "Fraunces Variable", ui-serif, Georgia, serif;
+
+  /* A new step slides in; the current station glows. Used only behind motion-safe: */
+  --animate-arrive: arrive 350ms ease-out both;
+  --animate-station: station 1.6s ease-out infinite;
+
+  @keyframes arrive {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes station {
+    0% { box-shadow: 0 0 0 0 rgb(232 162 26 / 0.55); }
+    100% { box-shadow: 0 0 0 7px rgb(232 162 26 / 0); }
+  }
 }
 
 body {
   @apply bg-surface text-ink antialiased;
+}
+
+/* Headings use the display font everywhere, so each component doesn't have to ask for it. */
+h1, h2, h3 {
+  font-family: var(--font-display);
+  font-optical-sizing: auto; /* Fraunces' opsz axis: sharper at small sizes, more character when large */
 }

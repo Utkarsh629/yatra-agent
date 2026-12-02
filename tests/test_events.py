@@ -70,6 +70,7 @@ def test_discover_turn_sends_tool_step_reply_and_candidates():
     [pick] = data["picks"]
     assert (pick["name"], pick["reason"]) == ("Test Hill", "Cool and quiet.")
     assert pick["cost_text"] == "about ₹8,000 for the group"  # built in Python, as in the reply
+    assert (pick["total_text"], pick["breakdown_text"]) == ("₹8,000 for the group", None)  # only the stay is priced
     assert (data["note"], data["footnote"], data["assumptions"]) == ("Relaxed the month.", "* Estimates.", ["4 days."])
 
 

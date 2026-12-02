@@ -75,6 +75,8 @@ def test_discover_turn_streams_steps_then_reply_and_picks(client):
     picks = events[-1][1]["picks"]
     assert [c["name"] for c in picks] == ["Shimla", "Mussoorie", "Nainital"]
     assert all(c["transport_total_inr"] and c["cost_text"].startswith("about ₹") and c["reason"] for c in picks)
+    first = picks[0]  # the total and its breakdown, as separate server-built texts
+    assert first["cost_text"] == f"about {first['breakdown_text']} = {first['total_text']}"
     assert events[-1][1]["footnote"].startswith("* Estimates")
 
 

@@ -20,7 +20,7 @@ export default function Composer({ value, onChange, onSend, disabled, inputRef }
           value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={handleKeyDown}
           aria-describedby="privacy-note"
           placeholder="Describe your trip…"
-          className="block min-h-11 w-full resize-y rounded-md border border-line bg-raised px-3 py-2 text-base text-ink placeholder:text-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent/30" />
+          className="block max-h-48 min-h-11 w-full resize-none rounded-md field-sizing-content border border-line bg-raised px-3 py-2 text-base text-ink placeholder:text-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent/30" />
         <button type="submit" disabled={disabled || !value.trim()}
           className="shrink-0 rounded-md bg-accent px-4 py-2 font-medium text-surface hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60">
           {disabled ? 'Working…' : 'Send'}

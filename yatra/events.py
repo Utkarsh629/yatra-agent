@@ -4,7 +4,7 @@ An event is {"event": name, "data": payload}:
   step        progress text ("Searching trains Delhi → Shimla…")
   route       the router's decision (the API counts discover/plan runs against the daily limit)
   reply       the AI message text; every turn ends with one
-  candidates  Discovery's checked picks: {picks: [candidate + cost_text + reason], note, footnote, assumptions}
+  candidates  Discovery's checked picks: {picks: [candidate + reason + cost_text, total_text, breakdown_text], note, footnote, assumptions}
   itinerary   the plan finalize showed: itinerary, open problems, unfixable flag + push-back text,
               and display text built in Python (cost per person and total, each transport leg)
   error       the turn failed; the user should try again
@@ -20,7 +20,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem
 from yatra.itinerary import Itinerary, leg_view
-from yatra.tools.destinations import PickInfo, cost_text
+from yatra.tools.destinations import PickInfo, cost_text, pick_breakdown_text, pick_total_text
 from yatra.llm import log_failure
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,8 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
             if node == "discovery" and update.get("candidates"):
                 info = update.get("pick_info") or PickInfo()
                 yield event("candidates", {
-                    "picks": [{**c.model_dump(mode="json"), "cost_text": cost_text(c)} for c in update["candidates"]],
+                    "picks": [{**c.model_dump(mode="json"), "cost_text": cost_text(c), "total_text": pick_total_text(c),
+                               "breakdown_text": pick_breakdown_text(c)} for c in update["candidates"]],
                     **info.model_dump(),  # note, footnote, assumptions: the same pieces as the reply text
                 })
             if node == "finalize" and best is not None:

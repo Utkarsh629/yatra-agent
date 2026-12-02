@@ -47,14 +47,23 @@ class PickInfo(BaseModel):
     assumptions: list[str] = []  # deduplicated, first-seen order
 
 
-def cost_text(c: Candidate) -> str:
-    """A pick's cost as shown to the user (money text stays in Python)."""
-    ground = c.estimated_ground_cost_inr
+def pick_total_text(c: Candidate) -> str:
+    """The group total for one pick: "₹45,080 for the group" (stay, plus travel when priced)."""
+    return f"₹{c.estimated_ground_cost_inr + (c.transport_total_inr or 0):,} for the group"
+
+
+def pick_breakdown_text(c: Candidate) -> str | None:
+    """What the total is made of; None when only the stay is priced (the total says it all)."""
     if c.transport_total_inr is None:
-        return f"about ₹{ground:,} for the group"
-    travel = c.transport_total_inr
+        return None
     by = mode_label(c.transport_mode, c.transport_road_km)
-    return f"about ₹{ground:,} stay + ₹{travel:,} by {by} both ways = ₹{ground + travel:,} for the group"
+    return f"₹{c.estimated_ground_cost_inr:,} stay + ₹{c.transport_total_inr:,} by {by} both ways"
+
+
+def cost_text(c: Candidate) -> str:
+    """A pick's cost in one line, as the chat reply shows it (money text stays in Python)."""
+    breakdown = pick_breakdown_text(c)
+    return f"about {breakdown} = {pick_total_text(c)}" if breakdown else f"about {pick_total_text(c)}"
 
 
 def fits_budget(candidate: Candidate, budget: int | None) -> bool:

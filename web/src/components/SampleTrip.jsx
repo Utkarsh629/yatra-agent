@@ -46,7 +46,7 @@ export default function SampleTrip({ onBack }) {
       {status === 'missing' && <p role="status" className="text-muted">The sample trip isn't available yet.</p>}
       {status === 'ready' && (
         <>
-          <p className="rounded-md border border-line bg-notice px-3 py-2 text-sm">
+          <p className="rounded-md bg-marigold-soft px-3 py-2 text-sm text-ink">
             Sample trip: a real plan Yatra made on {exported}. Prices are estimates.
           </p>
           <ItineraryPanel plan={sample.plan} headingRef={headingRef} />

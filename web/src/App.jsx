@@ -4,6 +4,7 @@ import LoginForm from './components/LoginForm.jsx'
 import SampleTrip from './components/SampleTrip.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
+import Wordmark from './components/Wordmark.jsx'
 
 const SESSION_KEY = 'yatra.session'
 
@@ -53,6 +54,7 @@ export default function App() {
   if (!session && showSample) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-8">
+        <div className="mb-6"><Wordmark /></div>
         <SampleTrip onBack={() => setShowSample(false)} />
       </main>
     )
@@ -63,8 +65,8 @@ export default function App() {
       <div className="min-h-dvh">
         <ServerBanner />
         <main className="mx-auto max-w-md px-4 py-12 sm:py-20">
-          <h1 className="text-3xl font-semibold tracking-tight">Yatra</h1>
-          <p className="mt-2 text-muted">
+          <Wordmark large />
+          <p className="mt-4 text-muted">
             Plan a family or group trip in India: places that fit your budget and season, then a
             day-by-day plan with trains, flights and costs.
           </p>
@@ -89,8 +91,8 @@ export default function App() {
       <ServerBanner />
       <header className="border-b border-line">
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:gap-3">
-          <h1 className="text-xl font-semibold tracking-tight">Yatra</h1>
-          <p className="mr-auto truncate text-sm text-muted">
+          <Wordmark />
+          <p className="mr-auto ml-1 truncate text-sm text-muted">
             <span className="sr-only">Signed in as </span>{session.name}
           </p>
           <button type="button" onClick={() => setTripsOpen(true)} className={quietButton}>My trips</button>

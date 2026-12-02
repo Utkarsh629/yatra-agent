@@ -1,3 +1,4 @@
+import { MapPin } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, getTrip, listTrips } from '../api.js'
 
@@ -71,7 +72,8 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
           <li key={trip.id}>
             <button type="button" onClick={() => openTrip(trip.id)} disabled={opening !== null}
               className="flex w-full items-baseline justify-between gap-3 rounded-sm px-2 py-3 text-left hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60">
-              <span>
+              <span className="flex items-baseline gap-2">
+                <MapPin aria-hidden="true" className="size-4 shrink-0 self-center text-marigold-strong" />
                 <span className="font-medium">{trip.destination}</span>
                 <span className="text-muted"> · {trip.days === 1 ? '1 day' : `${trip.days} days`}</span>
               </span>
@@ -90,7 +92,7 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
     <dialog ref={dialogRef} onClose={onClose} aria-labelledby="trips-heading"
       className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-line bg-raised p-0 text-ink backdrop:bg-ink/40">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
-        <h2 id="trips-heading" className="text-lg font-medium">My trips</h2>
+        <h2 id="trips-heading" className="text-xl font-semibold">My trips</h2>
         {/* close() fires the dialog's close event, which calls onClose: one path for ✕ and Esc */}
         <button type="button" onClick={() => dialogRef.current.close()} aria-label="Close"
           className="rounded-md px-2 py-1 text-muted hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">

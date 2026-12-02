@@ -14,7 +14,9 @@ from yatra.graph.nodes.discovery import (
 from yatra.models import Member, TripRequest
 from yatra.tools import destinations as destinations_module
 from tests.conftest import FakeLLM
-from yatra.tools.destinations import Candidate, PickInfo, SearchResult, make_search_tool
+from yatra.tools.destinations import (
+    Candidate, PickInfo, SearchResult, make_search_tool, pick_breakdown_text, pick_total_text,
+)
 
 
 def candidate(name: str, cost: int = 20_000, avoid_months: list[int] | None = None) -> Candidate:
@@ -268,3 +270,12 @@ def test_with_reasons_puts_each_reason_on_its_pick():
 def test_pick_info_survives_the_checkpointer():
     info = PickInfo(note="n", footnote="f", assumptions=["a"])
     assert CHECKPOINT_SERDE.loads_typed(CHECKPOINT_SERDE.dumps_typed(info)) == info
+
+
+def test_pick_total_and_breakdown_texts():
+    priced = OOTY.model_copy(update={"estimated_ground_cost_inr": 40_000, "transport_total_inr": 5_080,
+                                     "transport_mode": "train"})
+    assert pick_total_text(priced) == "₹45,080 for the group"
+    assert pick_breakdown_text(priced) == "₹40,000 stay + ₹5,080 by train both ways"
+    unpriced = OOTY.model_copy(update={"estimated_ground_cost_inr": 40_000})
+    assert (pick_total_text(unpriced), pick_breakdown_text(unpriced)) == ("₹40,000 for the group", None)
