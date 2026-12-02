@@ -335,9 +335,9 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 
 **Day 3 — API, UI, deploy**
 
-- [ ] FastAPI endpoints + SSE streaming, Google sign-in (invite-only), daily limit
-- [ ] React chat + itinerary panel + saved trips + sample trip
-- [ ] Deploy to Vercel, Render, Neon; test with friends
+- [x] FastAPI endpoints + SSE streaming, Google sign-in (invite-only), daily limit
+- [x] React chat + itinerary panel + saved trips + sample trip
+- [x] Deploy to Vercel, Render, Neon; test with friends
 
 **Day 4 — Evals and presentation**
 
