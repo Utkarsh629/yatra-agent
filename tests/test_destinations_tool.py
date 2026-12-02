@@ -1,9 +1,12 @@
+from typing import get_args
+
 import pytest
 from pydantic import ValidationError
 
 from yatra.itinerary import leg_cost
-from yatra.models import destinations_by_name
+from yatra.models import DestinationType, destinations_by_name, read_destinations
 from yatra.tools.destinations import (
+    DEFAULT_DAYS, SHORTLIST_SIZE, STAY_SHARE_OF_BUDGET,
     Candidate, DestinationSearch, add_transport, build_filters, cheapest_round_trip, fits_budget, search_destinations,
 )
 from yatra.tools.transport import search_transport
@@ -111,16 +114,33 @@ def test_month_filter_drops_avoid_month_destinations():
     assert all(7 not in c.avoid_months for c in result.candidates)
 
 
+def season_mix() -> tuple[str, int, set[str]] | None:
+    """The first (type, month, in-season names) in the dataset where fewer places of that type are in
+    season than the shortlist holds, and at least one other is in neither best nor avoid months.
+    Then the shortlist must hold both kinds, so the ordering rule is really exercised."""
+    destinations = read_destinations()
+    for place_type in get_args(DestinationType):  # get_args: the Literal's values, in order
+        for month in range(1, 13):
+            of_type = [d for d in destinations if d.type == place_type]
+            in_season = {d.name for d in of_type if month in d.best_months}
+            off_season = [d for d in of_type if month not in d.best_months and month not in d.avoid_months]
+            if 0 < len(in_season) < SHORTLIST_SIZE and off_season:
+                return place_type, month, in_season
+    return None
+
+
 @pytest.mark.integration
 def test_best_season_destinations_ranked_first():
-    # In September few places are in season, and they aren't beaches, so similarity
-    # alone would rank them low; the season rule must lift them to the top.
-    result = search_destinations(DestinationSearch(query="beach holiday", group_size=2, month=9))
-    in_season = [9 in c.best_months for c in result.candidates]
-    assert any(in_season), "test data should include an in-season place"
-    assert not all(in_season), "test data should include an off-season place"
+    mix = season_mix()
+    assert mix is not None, "test setup: no type and month in the dataset gives a mix of in- and off-season places"
+    place_type, month, in_season_names = mix
+    result = search_destinations(DestinationSearch(query=f"{place_type} holiday", group_size=2, month=month, type=place_type))
+    in_season = [month in c.best_months for c in result.candidates]
+    assert any(in_season) and not all(in_season), f"test setup: expected a mix for {place_type} in month {month}"
     # once an off-season candidate appears, no in-season one may follow it
     assert in_season == sorted(in_season, reverse=True)
+    # fewer in-season places than the shortlist holds, so the rule lifts every one of them in
+    assert {c.name for c in result.candidates if month in c.best_months} == in_season_names
 
 
 @pytest.mark.integration
@@ -131,13 +151,21 @@ def test_no_month_means_no_season_filter():
 
 @pytest.mark.integration
 def test_budget_filter_drops_expensive_destinations():
-    base = {"query": "hill station", "group_size": 4, "month": 12, "type": "hill"}
-    capped = search_destinations(DestinationSearch(**base, budget_total_inr=60_000))
-    uncapped = search_destinations(DestinationSearch(**base))
+    budget, people = 60_000, 4
+    max_ground = int(budget * STAY_SHARE_OF_BUDGET)  # no origin: 30% of the budget is kept for travel
+    expensive = next((d for d in read_destinations() if d.type == "hill" and 12 in d.best_months
+                      and d.cost_per_person_per_day_inr * people * DEFAULT_DAYS > max_ground), None)
+    assert expensive is not None, f"test setup: no December hill station costs over ₹{max_ground:,} for {people}"
 
-    assert capped.candidates, "expected some hill stations within ₹60k for 4"
-    assert all(c.estimated_ground_cost_inr <= 42_000 for c in capped.candidates)
-    assert any(c.estimated_ground_cost_inr > 42_000 for c in uncapped.candidates)
+    # Its own description as the query, so without a budget it is the top match.
+    base = {"query": expensive.description, "group_size": people, "month": 12, "type": "hill"}
+    uncapped = search_destinations(DestinationSearch(**base))
+    assert expensive.name in {c.name for c in uncapped.candidates}, f"test setup: {expensive.name} not found uncapped"
+
+    capped = search_destinations(DestinationSearch(**base, budget_total_inr=budget))
+    assert capped.candidates, f"expected some hill stations within ₹{budget:,} for {people}"
+    assert expensive.name not in {c.name for c in capped.candidates}
+    assert all(c.estimated_ground_cost_inr <= max_ground for c in capped.candidates)
 
 
 @pytest.mark.integration

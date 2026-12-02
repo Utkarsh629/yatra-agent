@@ -2,6 +2,8 @@
 
 import logging
 import os
+import time
+from collections.abc import Callable
 from functools import cache
 from typing import Literal
 
@@ -122,6 +124,22 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
         # is the API's "no task type" value.
         task_type="TASK_TYPE_UNSPECIFIED",
     )
+
+
+def embed_in_chunks(
+    embeddings: GoogleGenerativeAIEmbeddings, texts: list[str], chunk_size: int, pause_s: float,
+    report: Callable[[str], None], sleep: Callable[[float], None] = time.sleep,
+) -> list[list[float]]:
+    """Embed texts a chunk at a time with a pause between chunks, to stay under a per-minute request
+    limit (each text counts as one request). Raises on the first failure, so the caller writes nothing.
+    sleep is a parameter so tests don't wait."""
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), chunk_size):
+        if start > 0:  # no pause before the first chunk
+            sleep(pause_s)
+        vectors.extend(embeddings.embed_documents(texts[start:start + chunk_size]))
+        report(f"embedded {len(vectors)}/{len(texts)}…")
+    return vectors
 
 
 # gemini-embedding-2 expects the task as a text prefix; stored docs and queries must

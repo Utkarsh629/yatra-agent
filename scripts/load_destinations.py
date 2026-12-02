@@ -4,7 +4,7 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 from yatra.db import connect
-from yatra.llm import document_text, get_embeddings
+from yatra.llm import document_text, embed_in_chunks, get_embeddings
 from yatra.models import read_destinations
 
 # ON CONFLICT (name) makes re-runs update rows instead of duplicating them.
@@ -27,11 +27,16 @@ ON CONFLICT (name) DO UPDATE SET
     embedding = EXCLUDED.embedding
 """
 
+# Gemini's free tier allows 100 embed requests per minute (gemini-embedding-2); each text is one request.
+CHUNK_SIZE = 50
+PAUSE_S = 61  # a full minute plus a second, so two chunks never share a rate-limit window
+
 
 def main() -> None:
     destinations = read_destinations()  # validates before spending any API quota
     texts = [document_text(d.name, d.description) for d in destinations]
-    vectors = get_embeddings().embed_documents(texts)
+    # Every embedding first: if a chunk fails, the script stops here and the table is untouched.
+    vectors = embed_in_chunks(get_embeddings(), texts, CHUNK_SIZE, PAUSE_S, report=print)
 
     with connect() as conn:  # one transaction: all rows load, or none do
         register_vector(conn)

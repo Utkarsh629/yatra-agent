@@ -8,7 +8,7 @@ from langchain_google_genai.chat_models import GoogleAPIError, GoogleInvalidRequ
 from tests.conftest import FakeLLM, groq_bad_request
 from yatra import llm as llm_module
 from yatra.llm import (
-    document_text, get_llm, get_models, get_structured, is_bad_generation, log_failure, query_text, structured,
+    document_text, embed_in_chunks, get_llm, get_models, get_structured, is_bad_generation, log_failure, query_text, structured,
 )
 from yatra.models import TripRequest
 
@@ -140,3 +140,32 @@ def test_gemini_400_does_not_fall_back(monkeypatch):
     with pytest.raises(GoogleInvalidRequestError):
         get_llm("lite").invoke("hi")
     assert groq_calls == []  # a bad request is our bug: a fallback would hide it
+
+
+class FakeEmbeddings:
+    def __init__(self, fail_on_call: int | None = None):
+        self.calls: list[list[str]] = []
+        self.fail_on_call = fail_on_call
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(texts)
+        if len(self.calls) == self.fail_on_call:
+            raise ModelRateLimitError("429")
+        return [[float(len(t))] for t in texts]
+
+
+def test_embed_in_chunks_pauses_between_chunks_and_reports_progress():
+    fake, pauses, lines = FakeEmbeddings(), [], []
+    texts = [f"t{i}" for i in range(127)]
+    vectors = embed_in_chunks(fake, texts, 50, 61, report=lines.append, sleep=pauses.append)
+    assert [len(c) for c in fake.calls] == [50, 50, 27]
+    assert pauses == [61, 61]  # between chunks only, not before the first
+    assert lines == ["embedded 50/127…", "embedded 100/127…", "embedded 127/127…"]
+    assert vectors == [[float(len(t))] for t in texts]  # order kept
+
+
+def test_embed_in_chunks_raises_on_a_failed_chunk():
+    lines = []
+    with pytest.raises(ModelRateLimitError):
+        embed_in_chunks(FakeEmbeddings(fail_on_call=2), ["a"] * 120, 50, 61, report=lines.append, sleep=lambda s: None)
+    assert lines == ["embedded 50/120…"]  # nothing returned, so the caller never writes
