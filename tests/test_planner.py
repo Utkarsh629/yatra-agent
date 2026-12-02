@@ -8,7 +8,7 @@ from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_se
 from yatra.graph.router import decide_route
 from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft, leg_text
 from yatra.models import Member, TripRequest, destinations_by_name
-from yatra.tools.transport import LastMile, TransportOption, flights_url
+from yatra.tools.transport import LastMile, TransportOption, flights_url, load_rates
 
 SHIMLA_TRIP = TripRequest(
     origin="Delhi", destination="Shimla", days=2, group_size=4, budget_total_inr=60_000, month=12,
@@ -234,3 +234,10 @@ def test_prompt_states_the_day_one_limits_as_numbers(pace, light_max):
     rules = rules_only(TripRequest(destination="Goa", days=4, group_size=4, pace=pace))
     assert '"day1_starts_from"' in rules  # each option carries its own start time (see test_critic)
     assert f"day 1 has at most {light_max} activities" in rules
+
+
+def test_rules_cover_repeats_access_claims_and_hill_road_time():
+    rules = rules_only(TripRequest(origin="Bengaluru", destination="Goa", days=4, group_size=5))
+    assert "visit each place once" in rules and "arrival or departure evening is fine" in rules
+    assert "never state accessibility facts" in rules and "short walk" in rules
+    assert f"at most {round(load_rates().last_mile.speed_kmph)} km/h" in rules  # one number: our road-leg rate

@@ -4,6 +4,7 @@ import groq
 import httpx
 import pytest
 from langchain_core.runnables import RunnableLambda
+from langsmith import utils as langsmith_utils
 
 
 class FakeLLM:
@@ -28,10 +29,19 @@ class FakeLLM:
 @pytest.fixture(autouse=True)  # autouse: applies to every test without being named
 def no_real_llm_in_unit_tests(request, monkeypatch):
     """Unit tests run without API keys, so a test that reaches a real model by mistake fails at once
-    ("Missing setting ...") instead of silently spending Gemini/Groq quota. Integration tests keep them."""
+    ("Missing setting ...") instead of silently spending Gemini/Groq quota. They also never send
+    LangSmith traces. Integration tests keep their keys and the tracing setting from .env."""
     if request.node.get_closest_marker("integration") is None:
         for key in ("GOOGLE_API_KEY", "GROQ_API_KEY"):
             monkeypatch.setenv(key, "")  # require() treats empty as missing
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+        # LangSmith checks the older *_TRACING_V2 names first; remove them so they can't override.
+        for key in ("LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
+            monkeypatch.delenv(key, raising=False)
+    # LangSmith caches env reads (lru_cache), so clear it before and after: each test sees its own settings.
+    langsmith_utils.get_env_var.cache_clear()
+    yield  # the test runs here; monkeypatch restores the environment afterwards
+    langsmith_utils.get_env_var.cache_clear()
 
 
 @pytest.fixture

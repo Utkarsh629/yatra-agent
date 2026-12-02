@@ -18,7 +18,7 @@ from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.progress import report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportResult, for_model, search_flights_tool, search_trains_tool,
+    TransportResult, for_model, load_rates, search_flights_tool, search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,12 @@ RULES = """- Day 1 is the arrival day and day {days} is the departure day; both 
   time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
 - On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
 - Travel to and from the destination is not an activity; plan only time at the destination.
-  Getting to a day-trip spot counts as part of that activity's time.
+- A day trip out of town: the activity's start-end must include the drive there and back.
+  Hill roads are slow: allow at most {road_kmph} km/h, so 40 km each way is close to 3 hours of driving.
+- Visit each place once: don't repeat an activity or a named place (a market, a road, a viewpoint)
+  on another day. An easy stroll on the arrival or departure evening is fine.
+- Never state accessibility facts (wheelchair access, step-free, "flat", "no stairs", lifts) unless
+  the destination notes say so. Describe the effort instead: "short walk", "mostly by car", "some steps".
 - Pace "{pace}": at most {max_activities} activities a day.
   Don't list meals, hotel check-in or rest as activities.
 - Times are 24-hour HH:MM, and activities on one day never overlap.
@@ -164,7 +169,7 @@ def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, lis
     facts = trip_facts(request, destination, days, pace)
     rules = RULES.format(
         days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
-        light_max=light_day_limit(pace),
+        light_max=light_day_limit(pace), road_kmph=round(load_rates().last_mile.speed_kmph),
         group_rules=group_rules(request),
         destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )

@@ -4,13 +4,18 @@ import uuid
 
 import pytest
 
+from yatra.api import fake_graph
 from yatra.api.fake_graph import build_fake_graph
 from yatra.api.trips import MemoryTrips, PostgresTrips
 from yatra.events import turn_events
 
 
-@pytest.fixture(scope="module")  # one fake plan for the whole file: real dataset rows, real cost code
-def plan() -> dict:
+# Function scope on purpose: a module-scoped fixture is set up before conftest's autouse guard,
+# so it would run the graph with tracing still on. PAUSE_S = 0 keeps it fast.
+@pytest.fixture
+def plan(monkeypatch) -> dict:
+    """A fake plan: real dataset rows, real cost code."""
+    monkeypatch.setattr(fake_graph, "PAUSE_S", 0)
     events = turn_events(build_fake_graph(), {"configurable": {"thread_id": "t"}}, "plan it")
     return next(e["data"] for e in events if e["event"] == "itinerary")
 

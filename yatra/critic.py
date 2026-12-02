@@ -1,6 +1,7 @@
 """Critic code checks: plain functions, no LLM. Principle (DESIGN): fail on facts and our own
 rules, warn on assumptions. A fail is retried by the fix call unless it is unfixable."""
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel
@@ -205,6 +206,103 @@ def check_arrival_day(itinerary: Itinerary, request: TripRequest) -> list[Proble
     return problems
 
 
+# Capitalised words that start many titles but name no place; alone they never count as a place.
+GENERIC_WORDS = {
+    "breakfast", "lunch", "dinner", "morning", "afternoon", "evening", "night", "sunrise", "sunset",
+    "day", "trip", "visit", "walk", "stroll", "tour", "local", "market", "shopping", "rest", "free",
+    "time", "explore", "drive", "return", "arrival", "departure", "check", "the",
+}
+WORD = re.compile(r"[A-Za-z][\w'-]*")
+
+
+def place_names(title: str) -> set[str]:
+    """Named places in an activity title: runs of capitalised words, without generic words at their
+    ends ("Visit Christ Church" -> {"christ church"}, "Sunset at The Ridge" -> {"ridge"}). A capital
+    that only starts the sentence ("Walk on...") is not a place unless the next word is capitalised
+    too ("Jakhoo Temple visit"); check_repeats still finds a name there once another title has it.
+    shortcut: a heuristic; "the Mall" and "Mall Road" are different names to it. The LLM review is
+    the second line; upgrade to a place list per destination if repeats slip through."""
+    words = WORD.findall(title)
+    names, run = set(), []
+    for i, word in enumerate(words + [""]):  # "" ends the last run
+        sentence_start = i == 0 and not (len(words) > 1 and words[1][:1].isupper())
+        if word[:1].isupper() and not sentence_start:
+            run.append(word.lower())
+            continue
+        while run and run[0] in GENERIC_WORDS:  # "visit christ church" -> "christ church"
+            run.pop(0)
+        while run and run[-1] in GENERIC_WORDS:
+            run.pop()
+        if run:
+            names.add(" ".join(run))
+        run = []
+    return names
+
+
+def check_repeats(itinerary: Itinerary) -> list[Problem]:
+    """A place or activity on several days. Flagged when it is on more than 2 days in total, or on
+    2+ days not counting easy arrival/departure-day visits (an evening stroll there is fine)."""
+    if not itinerary.days:
+        return []
+    edge_days = {itinerary.days[0].day, itinerary.days[-1].day}
+    activities = [(day.day, a) for day in itinerary.days for a in day.activities]
+    # Pass 1: every place named anywhere in the plan. Pass 2 finds each one in every title, so
+    # "Kufri day trip" matches once another title says "Day trip to Kufri".
+    known = set().union(*(place_names(a.title) for _, a in activities))
+    seen: dict[str, list[tuple[int, str, bool]]] = {}  # name -> (day, title, counts) for each visit
+    for day, a in activities:
+        title_key = " ".join(re.findall(r"\w+", a.title.lower()))  # the same title, ignoring case and punctuation
+        counts = not (day in edge_days and a.effort == "easy")
+        names = {name for name in known if re.search(rf"\b{re.escape(name)}\b", title_key)}
+        for name in names | {title_key}:
+            seen.setdefault(name, []).append((day, a.title, counts))
+
+    problems, reported = [], set()
+    for name, visits in seen.items():
+        all_days = sorted({day for day, _, _ in visits})
+        counted_days = {day for day, _, counts in visits if counts}
+        titles = tuple(dict.fromkeys(title for _, title, _ in visits))  # unique, in plan order
+        if (len(all_days) > 2 or len(counted_days) >= 2) and titles not in reported:
+            reported.add(titles)  # a repeated title would otherwise be reported once per name in it
+            days_text = ", ".join(str(d) for d in all_days[:-1]) + f" and {all_days[-1]}"
+            shown = ", ".join(f"'{t}'" for t in titles)
+            label = titles[0] if len(titles) == 1 else name.title()
+            problems.append(fail("repeat", (
+                f"'{label}' is on days {days_text} ({shown}). Keep it on one day and use the other "
+                "slots for different places."
+            )))
+    return problems
+
+
+# Accessibility claims the plan may only make when our destination notes back them up.
+ACCESS_WORDS = {
+    "wheelchair": re.compile(r"\bwheel-?chairs?\b", re.I),
+    "step-free": re.compile(r"\bstep[- ]free\b", re.I),
+    "no stairs": re.compile(r"\bno (stairs|steps)\b", re.I),
+    "flat": re.compile(r"\bflat\b", re.I),
+    "lift": re.compile(r"\blifts?\b", re.I),
+}
+
+
+def check_access_claims(itinerary: Itinerary, destination: Destination) -> list[Problem]:
+    """Warn when the plan claims an accessibility fact our data doesn't state (the LLM may invent it)."""
+    known = f"{destination.family_notes} {destination.description}"
+    texts = [f"Day {day.day}: '{a.title}'" for day in itinerary.days for a in day.activities]
+    if itinerary.notes:
+        texts.append(f"Notes: '{itinerary.notes}'")
+    problems = []
+    for word, pattern in ACCESS_WORDS.items():
+        if pattern.search(known):
+            continue  # our notes mention it, so the plan may too
+        where = [text for text in texts if pattern.search(text)]
+        if where:
+            problems.append(warn("access_claim", (
+                f"The plan says '{word}' ({'; '.join(where)}), but our notes on {destination.name} don't confirm it. "
+                "Check accessibility before you go."
+            )))
+    return problems
+
+
 def check_itinerary(
     itinerary: Itinerary, request: TripRequest, destination: Destination, options: list[TransportOption]
 ) -> list[Problem]:
@@ -219,4 +317,6 @@ def check_itinerary(
         *check_arrival_day(itinerary, request),
         *check_coverage(itinerary, request),
         *check_mobility(itinerary, request),
+        *check_repeats(itinerary),
+        *check_access_claims(itinerary, destination),
     ]

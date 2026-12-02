@@ -284,3 +284,9 @@ def test_family_needs_end_to_end(monkeypatch):
     group_fails = [p for p in state["best_critique"] if p.severity == "fail" and p.check in ("coverage", "mobility")]
     assert group_fails == []
     assert "veg" in (best.notes or "").lower(), "notes should say where the veg members can eat"
+
+
+def test_a_repeated_place_goes_back_to_the_fix_call():
+    """repeat is a fixable fail (DESIGN: fail on our own rules), so it reaches planner_fix."""
+    assert critic_module.after_critic({"critique": [fail("repeat", "'Mall Road' is on days 2 and 3."), warn("x", "y")],
+                                       "attempts": 0}) == "fix"

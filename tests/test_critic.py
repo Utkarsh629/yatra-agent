@@ -1,7 +1,8 @@
 import pytest
 
-from yatra.critic import check_arrival_day, check_budget, check_coverage, check_days, check_itinerary, \
-    check_last_day, check_mobility, check_overlaps, check_pace, check_transport
+from yatra.critic import check_access_claims, check_arrival_day, check_budget, check_coverage, check_days, \
+    check_itinerary, check_last_day, check_mobility, check_overlaps, check_pace, check_repeats, check_transport, \
+    place_names
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import LastMile, TransportOption, departure_hour, for_model, journey_end
@@ -31,7 +32,8 @@ def act(start: str, end: str, title: str = "Walk") -> Activity:
 
 
 def easy_days(count: int) -> list[DayPlan]:
-    return [DayPlan(day=n, title=f"Day {n}", activities=[act("11:00", "13:00")]) for n in range(1, count + 1)]
+    # A different activity each day: the same title on every day would be a repeat (check_repeats).
+    return [DayPlan(day=n, title=f"Day {n}", activities=[act("11:00", "13:00", f"Activity {n}")]) for n in range(1, count + 1)]
 
 
 def itinerary(days=None, outbound="train-3a", back="train-3a", request=None, options=OPTIONS):
@@ -250,3 +252,91 @@ def test_planner_is_told_the_day_one_start_the_critic_checks(leg, starts_from, o
     on_time = [DayPlan(day=1, title="Day 1", activities=[act(starts_from, "13:00")]), *easy_days(3)[1:]]
     plan = itinerary(days=on_time, outbound=leg.id, back=leg.id, request=request, options=[leg])
     assert check_arrival_day(plan, request) == []  # starting exactly then passes
+
+
+# ---- repeats: the same place or activity on several days ----
+
+def plan_of(*days: list[tuple[str, str]]):
+    """Days given as [(title, effort), ...]; times don't matter to check_repeats."""
+    return itinerary(days=[
+        DayPlan(day=n, title=f"Day {n}", activities=[
+            Activity(start=f"{10 + i}:00", end=f"{10 + i}:30", title=title, effort=effort, suits=[])
+            for i, (title, effort) in enumerate(acts)
+        ]) for n, acts in enumerate(days, start=1)
+    ], request=TripRequest(days=len(days), group_size=4))
+
+
+@pytest.mark.parametrize("title, names", [
+    ("Walk on Mall Road", {"mall road"}), ("Lakkar Bazaar shopping", {"lakkar bazaar"}),
+    ("Day trip to Kufri", {"kufri"}), ("Jakhoo Temple visit", {"jakhoo temple"}),
+    ("Visit Christ Church", {"christ church"}), ("Sunset at The Ridge", {"ridge"}),
+    ("Lunch at the hotel", set()), ("Toy train ride", set()),
+])
+def test_place_names(title, names):
+    assert place_names(title) == names
+
+
+def test_mall_road_on_day_1_4_and_5_is_flagged():
+    """The case from review: easy strolls on the arrival and departure days, plus a middle day."""
+    stroll = [("Evening stroll on Mall Road", "easy")]
+    plan = plan_of(stroll, [("Kufri day trip", "moderate")], [("Jakhoo Temple visit", "moderate")],
+                   [("Mall Road shopping", "easy")], stroll)
+    problems = check_repeats(plan)
+    assert checks(problems) == [("fail", "repeat")] and problems[0].fixable
+    assert "'Mall Road' is on days 1, 4 and 5" in problems[0].message
+
+
+def test_easy_strolls_on_arrival_and_departure_days_alone_are_fine():
+    stroll = [("Evening stroll on Mall Road", "easy")]
+    assert check_repeats(plan_of(stroll, [("Jakhoo Temple visit", "moderate")], stroll)) == []
+
+
+def test_same_place_on_two_middle_days_is_flagged():
+    plan = plan_of([("Arrive and rest", "easy")], [("Lakkar Bazaar shopping", "easy")],
+                   [("Walk through Lakkar Bazaar", "easy")], [("Departure", "easy")])
+    assert "'Lakkar Bazaar' is on days 2 and 3" in check_repeats(plan)[0].message
+
+
+def test_a_non_easy_arrival_day_visit_counts():
+    plan = plan_of([("Mall Road shopping", "moderate")], [("Walk on Mall Road", "easy")], [("Departure", "easy")])
+    assert checks(check_repeats(plan)) == [("fail", "repeat")]
+
+
+def test_place_first_titles_match_once_another_title_names_the_place():
+    plan = plan_of([("Arrive", "easy")], [("Day trip to Kufri", "moderate")], [("Kufri horse ride", "moderate")],
+                   [("Departure", "easy")])
+    assert "'Kufri' is on days 2 and 3" in check_repeats(plan)[0].message
+
+
+def test_the_exact_same_activity_on_two_days_is_flagged_once():
+    plan = plan_of([("Arrive", "easy")], [("Toy train ride", "easy")], [("Toy train ride!", "easy")],
+                   [("Departure", "easy")])
+    assert checks(check_repeats(plan)) == [("fail", "repeat")]
+
+
+def test_different_places_are_fine():
+    plan = plan_of([("Arrive", "easy")], [("Jakhoo Temple visit", "moderate")], [("Day trip to Kufri", "moderate")],
+                   [("Walk on Mall Road", "easy")])
+    assert check_repeats(plan) == []
+
+
+# ---- accessibility claims the destination notes don't back up ----
+
+def test_access_claim_not_in_our_notes_warns():
+    plan = plan_of([("Arrive", "easy")], [("Wheelchair-friendly walk on the flat Ridge", "easy")], [("Departure", "easy")])
+    problems = check_access_claims(plan, HILLPUR)
+    assert checks(problems) == [("warn", "access_claim"), ("warn", "access_claim")]  # wheelchair, flat
+    assert "'wheelchair'" in problems[0].message and "Day 2" in problems[0].message
+
+
+def test_access_claim_backed_by_our_notes_is_fine():
+    hillpur = HILLPUR.model_copy(update={"family_notes": "The Ridge is flat and paved."})
+    plan = plan_of([("Arrive", "easy")], [("Walk on the flat Ridge", "easy")], [("Departure", "easy")])
+    assert check_access_claims(plan, hillpur) == []
+
+
+def test_access_claim_in_notes_warns_and_ordinary_words_dont():
+    plan = plan_of([("Arrive", "easy")], [("Flatbread cooking class", "easy")], [("Departure", "easy")])
+    assert check_access_claims(plan, HILLPUR) == []  # "flatbread" is not "flat"
+    with_notes = plan.model_copy(update={"notes": "Most viewpoints have no stairs."})
+    assert "'no stairs'" in check_access_claims(with_notes, HILLPUR)[0].message

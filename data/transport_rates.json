@@ -10,5 +10,5 @@
     "2A": {"base_inr": 350, "per_km_inr": 1.85}
   },
   "flight": {"base_inr": 2600, "per_km_inr": 3.6, "range_spread": 0.4, "min_km": 300, "speed_kmph": 700, "overhead_hours": 0.5},
-  "last_mile": {"min_km": 30, "per_km_per_person_inr": 5, "speed_kmph": 35}
+  "last_mile": {"min_km": 30, "per_km_per_person_inr": 5, "speed_kmph": 30}
 }

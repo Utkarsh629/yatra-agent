@@ -25,7 +25,9 @@ Report a finding only if it is clearly wrong, in one of these ways:
 - unsuitable for a listed member (e.g. a steep trek for someone with limited mobility, or a seafood or
   meat food tour that includes a veg or jain member);
 - a place that is not in or near {destination};
-- travel within a day that cannot work in the time given.
+- travel within a day that cannot work in the time given;
+- an accessibility claim (wheelchair access, step-free, "flat", "no stairs", lifts) that the destination
+  notes below don't state.
 Don't comment on cost, transport choice, taste or style. Each finding names the day number and copies
 the activity title exactly. If the plan is fine, return an empty list.
 
