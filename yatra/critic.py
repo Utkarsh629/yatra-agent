@@ -211,8 +211,15 @@ GENERIC_WORDS = {
     "breakfast", "lunch", "dinner", "morning", "afternoon", "evening", "night", "sunrise", "sunset",
     "day", "trip", "visit", "walk", "stroll", "tour", "local", "market", "shopping", "rest", "free",
     "time", "explore", "drive", "return", "arrival", "departure", "check", "the",
+    "station", "hotel", "airport", "railhead",  # "Kalka station", "Shimla hotel": the route, not a visit
 }
-WORD = re.compile(r"[A-Za-z][\w'-]*")
+# One tokenizer for place names and titles, so a name always matches its own title. Hyphens split
+# words ("Kalka-Shimla" -> "kalka shimla"); apostrophes stay ("Lover's Point").
+TOKEN = re.compile(r"[A-Za-z0-9][\w']*")
+
+
+def tokens(text: str) -> list[str]:
+    return TOKEN.findall(text)
 
 
 def place_names(title: str) -> set[str]:
@@ -222,7 +229,7 @@ def place_names(title: str) -> set[str]:
     too ("Jakhoo Temple visit"); check_repeats still finds a name there once another title has it.
     shortcut: a heuristic; "the Mall" and "Mall Road" are different names to it. The LLM review is
     the second line; upgrade to a place list per destination if repeats slip through."""
-    words = WORD.findall(title)
+    words = tokens(title)
     names, run = set(), []
     for i, word in enumerate(words + [""]):  # "" ends the last run
         sentence_start = i == 0 and not (len(words) > 1 and words[1][:1].isupper())
@@ -239,19 +246,33 @@ def place_names(title: str) -> set[str]:
     return names
 
 
-def check_repeats(itinerary: Itinerary) -> list[Problem]:
+def route_words(itinerary: Itinerary, request: TripRequest) -> set[str]:
+    """Words naming the trip's own route: the origin, the destination, and each leg's from-city, hub
+    and train/flight name ("Kalka", "Kalka Mail"). Long dataset text is cut at the first ( ; or ,
+    ("Kalka (mainline railhead, about 80 km by road); ..." -> "Kalka")."""
+    texts = [request.origin or "", itinerary.destination]
+    for leg in (itinerary.outbound, itinerary.return_trip):
+        if leg is not None:
+            texts += [leg.from_city, leg.to_hub, leg.name]
+    return {word.lower() for text in texts for word in tokens(re.split(r"[(;,]", text)[0])}
+
+
+def check_repeats(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
     """A place or activity on several days. Flagged when it is on more than 2 days in total, or on
-    2+ days not counting easy arrival/departure-day visits (an evening stroll there is fine)."""
+    2+ days not counting easy arrival/departure-day visits (an evening stroll there is fine).
+    Names made only of route words ("Kalka", "Kalka Shimla") are the journey, not a visit: ignored."""
     if not itinerary.days:
         return []
     edge_days = {itinerary.days[0].day, itinerary.days[-1].day}
     activities = [(day.day, a) for day in itinerary.days for a in day.activities]
+    ignore = route_words(itinerary, request) | GENERIC_WORDS
     # Pass 1: every place named anywhere in the plan. Pass 2 finds each one in every title, so
     # "Kufri day trip" matches once another title says "Day trip to Kufri".
-    known = set().union(*(place_names(a.title) for _, a in activities))
+    named = set().union(*(place_names(a.title) for _, a in activities))
+    known = {name for name in named if not set(name.split()) <= ignore}  # <= on sets: "is a subset of"
     seen: dict[str, list[tuple[int, str, bool]]] = {}  # name -> (day, title, counts) for each visit
     for day, a in activities:
-        title_key = " ".join(re.findall(r"\w+", a.title.lower()))  # the same title, ignoring case and punctuation
+        title_key = " ".join(tokens(a.title.lower()))  # the same title, ignoring case and punctuation
         counts = not (day in edge_days and a.effort == "easy")
         names = {name for name in known if re.search(rf"\b{re.escape(name)}\b", title_key)}
         for name in names | {title_key}:
@@ -317,6 +338,6 @@ def check_itinerary(
         *check_arrival_day(itinerary, request),
         *check_coverage(itinerary, request),
         *check_mobility(itinerary, request),
-        *check_repeats(itinerary),
+        *check_repeats(itinerary, request),
         *check_access_claims(itinerary, destination),
     ]

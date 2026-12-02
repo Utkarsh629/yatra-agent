@@ -121,7 +121,7 @@ def test_prompt_states_rules_and_the_critics_pace_limit(fake_llm):
     run_planner(SHIMLA_TRIP.model_copy(update={"pace": "relaxed"}))
     system = prompts[0][0].content
     assert f"at most {MAX_ACTIVITIES_PER_DAY['relaxed']} activities a day" in system  # same number the Critic uses
-    assert "Travel to and from the destination is not an activity" in system
+    assert "Don't list the journey as activities" in system
     assert "Use only option ids that appear in the tool results" in system
 
 
@@ -241,3 +241,10 @@ def test_rules_cover_repeats_access_claims_and_hill_road_time():
     assert "visit each place once" in rules and "arrival or departure evening is fine" in rules
     assert "never state accessibility facts" in rules and "short walk" in rules
     assert f"at most {round(load_rates().last_mile.speed_kmph)} km/h" in rules  # one number: our road-leg rate
+
+
+def test_rules_say_the_journey_is_not_an_activity_and_name_the_hub():
+    rules, _ = plan_setup(TripRequest(origin="Delhi", destination="Shimla", days=4, group_size=4),
+                          destinations_by_name()["shimla"])
+    assert "don't list the journey as activities" in rules.lower()
+    assert "transfers between Kalka or Chandigarh and\n  Shimla" in rules  # the hub names, not a placeholder

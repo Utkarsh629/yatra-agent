@@ -2,7 +2,7 @@ import pytest
 
 from yatra.critic import check_access_claims, check_arrival_day, check_budget, check_coverage, check_days, \
     check_itinerary, check_last_day, check_mobility, check_overlaps, check_pace, check_repeats, check_transport, \
-    place_names
+    place_names, route_words
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import LastMile, TransportOption, departure_hour, for_model, journey_end
@@ -266,6 +266,10 @@ def plan_of(*days: list[tuple[str, str]]):
     ], request=TripRequest(days=len(days), group_size=4))
 
 
+def repeats(plan, origin: str | None = "Delhi"):
+    return check_repeats(plan, TripRequest(origin=origin, days=len(plan.days), group_size=4))
+
+
 @pytest.mark.parametrize("title, names", [
     ("Walk on Mall Road", {"mall road"}), ("Lakkar Bazaar shopping", {"lakkar bazaar"}),
     ("Day trip to Kufri", {"kufri"}), ("Jakhoo Temple visit", {"jakhoo temple"}),
@@ -281,43 +285,43 @@ def test_mall_road_on_day_1_4_and_5_is_flagged():
     stroll = [("Evening stroll on Mall Road", "easy")]
     plan = plan_of(stroll, [("Kufri day trip", "moderate")], [("Jakhoo Temple visit", "moderate")],
                    [("Mall Road shopping", "easy")], stroll)
-    problems = check_repeats(plan)
+    problems = repeats(plan)
     assert checks(problems) == [("fail", "repeat")] and problems[0].fixable
     assert "'Mall Road' is on days 1, 4 and 5" in problems[0].message
 
 
 def test_easy_strolls_on_arrival_and_departure_days_alone_are_fine():
     stroll = [("Evening stroll on Mall Road", "easy")]
-    assert check_repeats(plan_of(stroll, [("Jakhoo Temple visit", "moderate")], stroll)) == []
+    assert repeats(plan_of(stroll, [("Jakhoo Temple visit", "moderate")], stroll)) == []
 
 
 def test_same_place_on_two_middle_days_is_flagged():
     plan = plan_of([("Arrive and rest", "easy")], [("Lakkar Bazaar shopping", "easy")],
                    [("Walk through Lakkar Bazaar", "easy")], [("Departure", "easy")])
-    assert "'Lakkar Bazaar' is on days 2 and 3" in check_repeats(plan)[0].message
+    assert "'Lakkar Bazaar' is on days 2 and 3" in repeats(plan)[0].message
 
 
 def test_a_non_easy_arrival_day_visit_counts():
     plan = plan_of([("Mall Road shopping", "moderate")], [("Walk on Mall Road", "easy")], [("Departure", "easy")])
-    assert checks(check_repeats(plan)) == [("fail", "repeat")]
+    assert checks(repeats(plan)) == [("fail", "repeat")]
 
 
 def test_place_first_titles_match_once_another_title_names_the_place():
     plan = plan_of([("Arrive", "easy")], [("Day trip to Kufri", "moderate")], [("Kufri horse ride", "moderate")],
                    [("Departure", "easy")])
-    assert "'Kufri' is on days 2 and 3" in check_repeats(plan)[0].message
+    assert "'Kufri' is on days 2 and 3" in repeats(plan)[0].message
 
 
 def test_the_exact_same_activity_on_two_days_is_flagged_once():
     plan = plan_of([("Arrive", "easy")], [("Toy train ride", "easy")], [("Toy train ride!", "easy")],
                    [("Departure", "easy")])
-    assert checks(check_repeats(plan)) == [("fail", "repeat")]
+    assert checks(repeats(plan)) == [("fail", "repeat")]
 
 
 def test_different_places_are_fine():
     plan = plan_of([("Arrive", "easy")], [("Jakhoo Temple visit", "moderate")], [("Day trip to Kufri", "moderate")],
                    [("Walk on Mall Road", "easy")])
-    assert check_repeats(plan) == []
+    assert repeats(plan) == []
 
 
 # ---- accessibility claims the destination notes don't back up ----
@@ -340,3 +344,59 @@ def test_access_claim_in_notes_warns_and_ordinary_words_dont():
     assert check_access_claims(plan, HILLPUR) == []  # "flatbread" is not "flat"
     with_notes = plan.model_copy(update={"notes": "Most viewpoints have no stairs."})
     assert "'no stairs'" in check_access_claims(with_notes, HILLPUR)[0].message
+
+
+# ---- the trip's own route is not a repeated visit ----
+
+SHIMLA = HILLPUR.model_copy(update={
+    "name": "Shimla",
+    "nearest_station": "Kalka (mainline railhead, about 80 km by road); toy train on to Shimla",
+})
+KALKA_MAIL = TRAIN.model_copy(update={"id": "kalka", "name": "Kalka Mail (12311)", "to_hub": "Kalka"})
+
+
+def shimla_plan(*days):
+    draft = PlannerDraft(outbound_option_id="kalka", return_option_id="kalka", notes=None, days=[
+        DayPlan(day=n, title=f"Day {n}", activities=[
+            Activity(start=f"{10 + i}:00", end=f"{10 + i}:30", title=title, effort=effort, suits=[])
+            for i, (title, effort) in enumerate(acts)
+        ]) for n, acts in enumerate(days, start=1)
+    ])
+    return build_itinerary(draft, [KALKA_MAIL], SHIMLA, TripRequest(origin="Delhi", days=len(days), group_size=4))
+
+
+def test_kalka_transfers_and_toy_train_are_not_a_repeat():
+    """The three titles from a real run (days 1, 4, 5): Kalka is the railhead, not a visited place."""
+    plan = shimla_plan(
+        [("Scenic taxi drive from Kalka up to Shimla hotel", "easy")],
+        [("Jakhoo Temple visit", "moderate")],
+        [("Day trip to Kufri", "moderate")],
+        [("Kalka-Shimla Toy Train ride experience from Shimla to Taradevi", "easy")],
+        [("Scenic transfer drive back to Kalka station", "easy")],
+    )
+    assert repeats(plan) == []
+
+
+def test_route_words_come_from_origin_destination_hub_and_train_name():
+    plan = shimla_plan([("Arrive", "easy")], [("Departure", "easy")])
+    assert {"delhi", "shimla", "kalka", "mail"} <= route_words(plan, TripRequest(origin="Delhi"))
+    estimated = plan.model_copy(update={"outbound": KALKA_MAIL.model_copy(update={"to_hub": SHIMLA.nearest_station})})
+    assert "kalka" in route_words(estimated, TripRequest())  # the long dataset text, cut at "("
+
+
+def test_a_real_place_still_repeats_on_the_kalka_route():
+    plan = shimla_plan([("Arrive", "easy")], [("Walk on Mall Road", "easy")], [("Mall Road shopping", "easy")],
+                       [("Evening on Mall Road", "easy")], [("Departure", "easy")])
+    assert "'Mall Road' is on days 2, 3 and 4" in repeats(plan)[0].message
+
+
+def test_an_identical_route_only_title_on_middle_days_still_repeats():
+    plan = shimla_plan([("Arrive", "easy")], [("Kalka station", "easy")], [("Kalka station", "easy")],
+                       [("Departure", "easy")])
+    assert checks(repeats(plan)) == [("fail", "repeat")]
+
+
+def test_station_hotel_airport_and_railhead_are_generic():
+    assert place_names("Drop at Kalka Station") == {"kalka"}
+    assert place_names("Back to the Shimla Hotel") == {"shimla"}
+    assert place_names("Transfer to Chandigarh Airport") == {"chandigarh"}

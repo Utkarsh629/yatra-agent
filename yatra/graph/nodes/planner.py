@@ -3,6 +3,7 @@
 import difflib
 import json
 import logging
+import re
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -43,7 +44,9 @@ RULES = """- Day 1 is the arrival day and day {days} is the departure day; both 
 - Day 1 starts no earlier than the chosen outbound option's "day1_starts_from" time (arrival plus
   time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
 - On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
-- Travel to and from the destination is not an activity; plan only time at the destination.
+- Don't list the journey as activities: arriving, departing, and transfers between {hubs} and
+  {destination} are already in the plan's transport. Plan only time at the destination. A sightseeing
+  ride (e.g. a heritage train) is fine as an activity on a middle day.
 - A day trip out of town: the activity's start-end must include the drive there and back.
   Hill roads are slow: allow at most {road_kmph} km/h, so 40 km each way is close to 3 hours of driving.
 - Visit each place once: don't repeat an activity or a named place (a market, a road, a viewpoint)
@@ -170,10 +173,18 @@ def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, lis
     rules = RULES.format(
         days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
         light_max=light_day_limit(pace), road_kmph=round(load_rates().last_mile.speed_kmph),
+        hubs=hub_names(destination),
         group_rules=group_rules(request),
         destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )
     return rules, assumptions
+
+
+def hub_names(destination: Destination) -> str:
+    """The station/airport the journey uses, as the prompt names them: "Kalka or Chandigarh".
+    The dataset fields are prose ("Kalka (mainline railhead, about 80 km by road); ..."): keep the name."""
+    hubs = [re.split(r"[(;,]", hub)[0].strip() for hub in (destination.nearest_station, destination.nearest_airport) if hub]
+    return " or ".join(dict.fromkeys(hubs)) or "the station or airport"
 
 
 def group_rules(request: TripRequest) -> str:
