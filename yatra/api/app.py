@@ -97,7 +97,7 @@ def within_limit(request: Request, user: Annotated[str, Depends(current_user)]) 
     turn is refused, a clarifying one included; that also saves the intake LLM call."""
     limit = request.app.state.daily_limit
     if request.app.state.usage.runs_today(user) >= limit:
-        raise HTTPException(429, f"Daily limit of {limit} plans reached; it resets at midnight IST")
+        raise HTTPException(429, f"You've used all {limit} plans for today. Come back after midnight (IST) for more.")
     return user
 
 

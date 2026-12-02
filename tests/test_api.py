@@ -150,7 +150,7 @@ def test_daily_limit_counts_agent_runs_only(client):
     chat(client, "plan it")  # plan: 2
     response = client.post("/api/chat", json={"message": "ask me"}, headers=login(client))
     assert response.status_code == 429  # every turn refused at the limit, even a clarifying one
-    assert "Daily limit of 2 plans" in response.json()["detail"]
+    assert response.json()["detail"] == "You've used all 2 plans for today. Come back after midnight (IST) for more."
     assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other names unaffected
 
 

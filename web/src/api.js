@@ -1,6 +1,8 @@
 // Every call to the FastAPI backend goes through here.
 // RULE: server and model text is shown as plain text only (React escapes it). Never as HTML.
 
+import { readEvents } from './sse.js'
+
 // Empty in development (the Vite proxy forwards /api); the API's URL in production.
 const BASE = import.meta.env.VITE_API_URL ?? ''
 
@@ -21,7 +23,8 @@ function detailText(detail) {
   return ''
 }
 
-export async function request(path, { token, body, signal } = {}) {
+// Sends the request; returns the Response if it is OK, else throws an ApiError.
+async function send(path, { token, body, signal } = {}) {
   const headers = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (token) headers.authorization = `Bearer ${token}`
@@ -38,14 +41,24 @@ export async function request(path, { token, body, signal } = {}) {
     if (error.name === 'AbortError') throw error // the caller cancelled; not a server problem
     throw new ApiError(0, "Can't reach the server. Check your connection and try again.")
   }
-
-  const data = await response.json().catch(() => null) // an error page from a proxy may not be JSON
   if (!response.ok) {
+    const data = await response.json().catch(() => null) // an error page from a proxy may not be JSON
     throw new ApiError(response.status, detailText(data?.detail) || `Request failed (${response.status})`)
   }
-  return data
+  return response
+}
+
+export async function request(path, options) {
+  return (await send(path, options)).json()
 }
 
 export const health = (signal) => request('/api/health', { signal })
 
 export const login = (code, name) => request('/api/session', { body: { code, name } })
+
+// One chat turn. Errors before the stream starts (401, 403, 422, 429) throw here; after that,
+// events arrive one by one: thread, step, route, reply, candidates, itinerary, error.
+export async function streamChat({ token, message, threadId, signal }) {
+  const response = await send('/api/chat', { token, signal, body: { message, thread_id: threadId } })
+  return readEvents(response)
+}
