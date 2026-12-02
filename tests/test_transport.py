@@ -25,9 +25,9 @@ def test_supported_city_and_alias_pass_through():
 
 
 def test_nearby_city_maps_to_nearest_supported_with_label():
-    found, note = resolve_origin("Pune")
+    found, note = resolve_origin("Nashik")
     assert found.name == "Mumbai"
-    assert note == "Prices estimated from Mumbai, the nearest city with data to Pune."
+    assert note == "Prices estimated from Mumbai, the nearest city with data to Nashik."
 
 
 def test_unknown_city_is_not_priced():

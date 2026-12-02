@@ -22,8 +22,8 @@ VALID = {
 
 def test_dataset_is_valid():
     destinations = read_destinations()  # raises ValidationError on any bad entry
-    assert len(destinations) >= 30
-    names = [d.name for d in destinations]
+    assert len(destinations) == 127  # 30 original + 97 added in Dec 2026: update when entries are added or removed
+    names = [d.name.lower() for d in destinations]  # lower: lookups (destinations_by_name) ignore case
     assert len(names) == len(set(names)), "duplicate destination names"
 
 

@@ -184,15 +184,15 @@ def test_graph_skips_retries_for_an_impossible_budget(fake_llm):
 
 def test_unknown_destination_after_a_plan_skips_the_critic(fake_llm):
     old = state_for(draft())
-    fake_llm(intake_module, structured=lambda prompt: TRIP.model_copy(update={"destination": "Leh"}))
+    fake_llm(intake_module, structured=lambda prompt: TRIP.model_copy(update={"destination": "Lakshadweep"}))
     fake_llm(planner_module, reply=never_called, structured=never_called)
     fake_llm(critic_module, structured=never_called)
     graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))
     config = {"configurable": {"thread_id": "t"}}
     graph.update_state(config, {**old, "planned_request": TRIP, "messages": [AIMessage("the Shimla plan")]})
-    state = graph.invoke({"messages": [HumanMessage("Leh instead")]}, config)
+    state = graph.invoke({"messages": [HumanMessage("Lakshadweep instead")]}, config)
     assert state["itinerary"] is None
-    assert state["messages"][-1].content.startswith("I don't have data on Leh yet.")
+    assert state["messages"][-1].content.startswith("I don't have data on Lakshadweep yet.")
 
 
 # ---- integration test: real model, a tight budget that should need a fix ----

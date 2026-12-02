@@ -77,7 +77,9 @@ UNCHANGED_REPLY = (
 
 def unknown_destination_reply(name: str) -> str:
     known = destinations_by_name()
-    close = difflib.get_close_matches(name.lower(), known, n=3, cutoff=0.6)  # fuzzy match on names
+    # Fuzzy match on names. 0.7, not difflib's default 0.6: with ~130 names, 0.6 let in weak
+    # look-alikes ("Shimlaa" also matched Kohima, "Manalli" Majuli).
+    close = difflib.get_close_matches(name.lower(), known, n=3, cutoff=0.7)
     if close:
         return f"I don't have data on {name} yet. Did you mean {' or '.join(known[c].name for c in close)}?"
     return (f"I don't have data on {name} yet. Tell me what kind of trip you want (hills, beach, "

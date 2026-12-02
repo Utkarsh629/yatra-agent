@@ -78,11 +78,11 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
 
 
 def test_nearby_origin_label_reaches_the_plan(fake_llm):
-    replies = iter([search_call("search_trains", "Pune", "Goa"), AIMessage("done")])
+    replies = iter([search_call("search_trains", "Nashik", "Goa"), AIMessage("done")])
     fake_llm(planner_module, reply=lambda prompt: next(replies),
              structured=lambda prompt: two_day_draft("train-mumbai-goa-10103-sl", "train-mumbai-goa-10103-sl"))
-    result = run_planner(TripRequest(origin="Pune", destination="Goa", days=2, group_size=2))
-    assert "Prices estimated from Mumbai, the nearest city with data to Pune." in result["itinerary"].assumptions
+    result = run_planner(TripRequest(origin="Nashik", destination="Goa", days=2, group_size=2))
+    assert "Prices estimated from Mumbai, the nearest city with data to Nashik." in result["itinerary"].assumptions
 
 
 def test_no_origin_skips_tools_and_labels_both_legs(fake_llm):

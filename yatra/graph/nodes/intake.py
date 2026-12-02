@@ -30,7 +30,7 @@ Rules:
 - Amounts are rupees: "30k" = 30000, "1.5 lakh" = 150000.
 - A budget said "per head", "per person" or "each" goes in budget_per_person_inr; any other budget
   goes in budget_total_inr. Never multiply or divide budgets yourself.
-- trip_type is one of the listed types only if the user names or clearly implies it ("hill station" = hill);
+- trip_type is one of the listed types only if the user names or clearly implies it ("hill station" = hill, "city break" = city);
   vibe holds what they want in their own words ("kuch shanti wali jagah" = somewhere peaceful).
 - Month is a number 1-12. Resolve "next month" or a date using today's date.
 - Add a member only for a person the user describes (e.g. "Dad can't walk much" = senior with

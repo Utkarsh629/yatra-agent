@@ -17,7 +17,7 @@ CLARIFY_MODEL = "lite"  # DESIGN: Flash-Lite
 QUESTIONS: dict[Detail, str] = {
     "group_size": "How many people are travelling?",
     "budget": "What's your budget for the trip, in total or per person?",
-    "trip_type": "What kind of place are you in the mood for: hills, beach, heritage, spiritual or wildlife?",
+    "trip_type": "What kind of place are you in the mood for: hills, beach, heritage, spiritual, wildlife or a city?",
     "days": "How many days is the trip?",
     "origin": "Which city will you be starting from?",
 }

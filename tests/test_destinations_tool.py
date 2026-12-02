@@ -68,6 +68,21 @@ def test_add_transport_drops_places_over_budget_with_travel():
     assert any("cheapest option from Delhi" in n for n in notes)
 
 
+def named(name: str) -> Candidate:
+    return candidate(10_000).model_copy(update={"name": name})
+
+
+@pytest.mark.parametrize("origin, dropped, kept", [
+    ("Delhi", "Delhi", "Shimla"),
+    (" bangalore ", "Bengaluru", "Mysuru"),  # an alias names the same city
+    ("Lucknow", "Lucknow", "Delhi"),  # a nearby city: itself is dropped, the city it maps to is not
+    ("Nashik", "Nashik", "Mumbai"),
+])
+def test_add_transport_drops_the_origin_city_only(origin, dropped, kept):
+    places, _ = add_transport([named(dropped), named(kept)], origin, None, 2, None)
+    assert [c.name for c in places] == [kept]
+
+
 def test_add_transport_unknown_origin_falls_back_to_30_percent():
     kept, notes = add_transport([candidate(42_000), candidate(42_001)], "Atlantis", None, 4, 60_000)
     assert [c.estimated_ground_cost_inr for c in kept] == [42_000]

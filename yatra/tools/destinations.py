@@ -12,7 +12,7 @@ from yatra.db import connect
 from yatra.itinerary import leg_cost
 from yatra.llm import get_embeddings, query_text
 from yatra.models import Destination, DestinationType, Month, TripRequest
-from yatra.tools.transport import Mode, TransportOption, mode_label, resolve_origin, search_transport
+from yatra.tools.transport import City, Mode, TransportOption, mode_label, resolve_origin, search_transport
 
 STAY_SHARE_OF_BUDGET = 0.7  # without train/flight prices, ~30% of the budget is kept for them
 DEFAULT_DAYS = 4
@@ -91,15 +91,28 @@ def cheapest_round_trip(
     return leg_cost(cheapest)[0] * 2 * people, cheapest
 
 
+def is_origin(name: str, origin: str, city: City | None, origin_note: str | None) -> bool:
+    """True if the place is the user's own origin city: the name they typed, or the supported city
+    it names exactly (an alias like "Bangalore" -> Bengaluru). A nearby city's mapped city
+    (Nashik -> Mumbai) is not the origin, so Mumbai stays."""
+    names = {origin.strip().lower()}
+    if city is not None and origin_note is None:  # no note = an exact match, not a nearby mapping
+        names |= {city.name.lower(), *(alias.lower() for alias in city.aliases)}
+    return name.lower() in names
+
+
 def add_transport(
     candidates: list[Candidate], origin: str, transport: str | None, people: int, budget: int | None
 ) -> tuple[list[Candidate], list[str]]:
     """Price travel to each place in code and keep those that fit the budget with it.
-    A place with no travel data falls back to the 30% rule. Returns kept places and assumptions."""
+    A place with no travel data falls back to the 30% rule. The origin city itself is dropped
+    (no trip from Delhi to Delhi). Returns kept places and assumptions."""
     city, origin_note = resolve_origin(origin)
     notes = [origin_note] if origin_note else []
     kept = []
     for candidate in candidates:
+        if is_origin(candidate.name, origin, city, origin_note):
+            continue
         trip = cheapest_round_trip(origin, transport, candidate, people) if city else None
         if trip is not None:
             total, option = trip
@@ -185,7 +198,7 @@ def search_destinations(
     params, assumptions = build_filters(search, priced_travel)
     params["query_vector"] = Vector(get_embeddings().embed_query(query_text(search.query)))
     # LIMIT NULL = no limit: the transport filter runs in Python, so cutting first could leave too few.
-    # shortcut: fetches every filtered row (~30 in the table); move the filter into SQL if it grows large.
+    # shortcut: fetches every filtered row (~130 in the table); move the filter into SQL if it grows to thousands.
     params["limit"] = None if priced_travel else SHORTLIST_SIZE
 
     with connect() as conn:

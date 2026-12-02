@@ -6,11 +6,11 @@
     {"name": "Mumbai", "aliases": ["Bombay", "Navi Mumbai", "Thane"], "lat": 19.08, "lon": 72.88},
     {"name": "Chennai", "aliases": ["Madras"], "lat": 13.08, "lon": 80.27},
     {"name": "Kolkata", "aliases": ["Calcutta", "Howrah"], "lat": 22.57, "lon": 88.36},
-    {"name": "Hyderabad", "aliases": ["Secunderabad"], "lat": 17.39, "lon": 78.49}
+    {"name": "Hyderabad", "aliases": ["Secunderabad"], "lat": 17.39, "lon": 78.49},
+    {"name": "Pune", "aliases": ["Poona"], "lat": 18.52, "lon": 73.86},
+    {"name": "Ahmedabad", "aliases": [], "lat": 23.02, "lon": 72.57}
   ],
   "nearby": [
-    {"name": "Pune", "aliases": ["Poona"], "lat": 18.52, "lon": 73.86},
-    {"name": "Ahmedabad", "aliases": [], "lat": 23.02, "lon": 72.57},
     {"name": "Surat", "aliases": [], "lat": 21.17, "lon": 72.83},
     {"name": "Vadodara", "aliases": ["Baroda"], "lat": 22.31, "lon": 73.18},
     {"name": "Nashik", "aliases": [], "lat": 20.00, "lon": 73.79},

@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS destinations (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,            -- the loader upserts by name
   state TEXT NOT NULL,
-  type TEXT NOT NULL,                   -- hill / beach / heritage / spiritual / wildlife
+  type TEXT NOT NULL,                   -- hill / beach / heritage / spiritual / wildlife / city
   best_months INT[] NOT NULL,           -- 1 = Jan ... 12 = Dec
   avoid_months INT[] NOT NULL,
   -- stay + food + local travel + entry fees per person per day; excludes long-distance transport

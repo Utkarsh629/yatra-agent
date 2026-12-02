@@ -12,7 +12,7 @@ DESTINATIONS_FILE = Path(__file__).parent.parent / "data" / "destinations.json"
 
 # Annotated attaches validation rules to a type, so every Month is checked to be 1..12.
 Month = Annotated[int, Field(ge=1, le=12)]
-DestinationType = Literal["hill", "beach", "heritage", "spiritual", "wildlife"]
+DestinationType = Literal["hill", "beach", "heritage", "spiritual", "wildlife", "city"]
 Pace = Literal["relaxed", "moderate", "packed"]
 DEFAULT_GROUP_SIZE = 2  # used only if the user never answered Clarify's group-size question
 
