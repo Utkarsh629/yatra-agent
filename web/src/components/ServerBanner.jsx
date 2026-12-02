@@ -48,7 +48,7 @@ export default function ServerBanner() {
         : 'border-line bg-notice text-ink'}`}>
       <div className="mx-auto flex max-w-md items-center justify-between gap-3">
         {status === 'waking' ? (
-          <p>Waking up the server. This can take about 30 seconds…</p>
+          <p>Waking up the server. This can take about a minute…</p>
         ) : (
           <>
             <p>The server isn't responding.</p>

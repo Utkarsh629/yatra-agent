@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
@@ -55,7 +56,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
 
 
+def allowed_origins() -> list[str]:
+    """ALLOWED_ORIGINS from .env (comma-separated), e.g. the Vercel URL. Empty in development."""
+    return [origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()]
+
+
+def add_cors(app: FastAPI, origins: list[str]) -> None:
+    """Lets the frontend on another origin (Vercel) call the API. No origins: no middleware; locally the
+    Vite proxy makes it one origin. No cookies (the token is a header), so allow_credentials stays False."""
+    if origins:
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+                           allow_headers=["authorization", "content-type"])
+
+
 app = FastAPI(title="Yatra Agent", lifespan=lifespan)
+add_cors(app, allowed_origins())  # at import, not in the lifespan: middleware can't be added once the app starts
 
 
 class GoogleIn(BaseModel):

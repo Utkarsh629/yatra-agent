@@ -3,10 +3,11 @@
 import json
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from yatra.api import fake_graph
-from yatra.api.app import app
+from yatra.api.app import add_cors, allowed_origins, app
 from yatra.api.auth import make_token
 from yatra.api.fake_graph import fake_route
 from conftest import GOOGLE_CLIENT_ID  # tests/ is on the import path (pytest adds it; no package)
@@ -265,3 +266,40 @@ def test_tiny_budget_gives_an_unfixable_plan(client):
     over = [p for p in plan["problems"] if p["severity"] == "fail" and not p["fixable"]]
     assert over and over[0]["check"] == "budget"
     assert reply.startswith(plan["unfixable_text"]["headline"])  # the chat reply says the same
+
+
+VERCEL = "https://yatra.vercel.app"
+
+
+def cors_client() -> TestClient:
+    """A tiny app with our CORS setup; the real app reads ALLOWED_ORIGINS once, at import."""
+    small = FastAPI()
+    small.post("/api/chat")(lambda: {"ok": True})
+    add_cors(small, [VERCEL])
+    return TestClient(small)
+
+
+def preflight(client: TestClient, origin: str):
+    """What the browser sends before a cross-origin POST with an Authorization header."""
+    return client.options("/api/chat", headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                                                "Access-Control-Request-Headers": "authorization, content-type"})
+
+
+def test_cors_allows_the_frontend_origin():
+    response = preflight(cors_client(), VERCEL)
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == VERCEL
+    assert "access-control-allow-credentials" not in response.headers  # token header, no cookies
+
+
+def test_cors_refuses_other_origins():
+    response = preflight(cors_client(), "https://evil.example")
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_allowed_origins_parsing(monkeypatch):
+    monkeypatch.setenv("ALLOWED_ORIGINS", f" {VERCEL} , ,http://localhost:5173")
+    assert allowed_origins() == [VERCEL, "http://localhost:5173"]
+    monkeypatch.setenv("ALLOWED_ORIGINS", "")
+    assert allowed_origins() == []
