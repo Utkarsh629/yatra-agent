@@ -15,7 +15,7 @@ def test_normalize_name(raw, name):
 
 @pytest.mark.parametrize("raw", ["", "   ", "x" * 31, "ravi:x", "ravi/../x", "<b>", "अनु"])
 def test_bad_names_are_rejected(raw):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a–z"):
         normalize_name(raw)
 
 

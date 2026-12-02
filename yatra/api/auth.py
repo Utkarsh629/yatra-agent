@@ -23,7 +23,7 @@ def normalize_name(raw: str) -> str:
     """Trim, lowercase, squeeze inner spaces; "  Ravi  Kumar " -> "ravi kumar". Raises ValueError if invalid."""
     name = " ".join(raw.split()).lower()  # split() with no argument splits on any run of whitespace
     if not NAME_PATTERN.fullmatch(name):
-        raise ValueError("Name must be 1-30 letters, digits, spaces, '.', '_' or '-'")
+        raise ValueError("Name must be 1-30 characters: a–z, digits, spaces, '.', '_' or '-'")
     return name
 
 

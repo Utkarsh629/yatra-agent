@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+/* The app's colours. Components use these names (bg-surface, text-ink, bg-accent...), never raw hex,
+   so the palette changes in one place. Contrast on surface: ink 16:1, muted 5.5:1, accent 7:1. */
+@theme {
+  --color-surface: #fbf9f5;
+  --color-raised: #ffffff;
+  --color-line: #e3ded4;
+  --color-ink: #1c1917;
+  --color-muted: #6b6359;
+  --color-accent: #0f5c5a;
+  --color-accent-strong: #0b4746;
+  --color-danger: #a1271b;
+  --color-danger-soft: #fbeae7;
+  --color-notice: #fdf3dc;
+}
+
+body {
+  @apply bg-surface text-ink antialiased;
+}

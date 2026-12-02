@@ -99,7 +99,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 6 | Travel data | Static routes and fares + price estimates, labeled by source | Live APIs | No reliable free Indian rail API; Amadeus self-service closed July 2026; no booking needed |
 | 7 | Database | PostgreSQL + pgvector on Neon | MongoDB Atlas, SQLite | One store for trips, checkpoints and vectors; Neon wakes automatically |
 | 8 | Backend | FastAPI + SSE streaming | Flask, Spring Boot | Same Python codebase as agents; async streaming of agent steps |
-| 9 | Frontend | React (Vite) | Streamlit, Next.js | Already known; looks like a product, not a prototype |
+| 9 | Frontend | React (Vite, JavaScript) + Tailwind v4 (`@tailwindcss/vite`, colours as `@theme` tokens) | Streamlit, Next.js, TypeScript, component libraries | Already known; looks like a product, not a prototype |
 | 10 | Auth | Access code + name, daily limit, sample trip | Real login (Clerk, JWT) | Same protection for 5 users at a fraction of the work. Future scope |
 | 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
@@ -221,7 +221,12 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 
 Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI ≥ 0.135; no sse-starlette). `/api/chat` is a sync `def` generator: the graph is synchronous and FastAPI runs a sync generator in a worker thread, so no async rewrite. The first event is `thread` (the chat's id; a new chat gets one). SSE event types (built by `yatra/events.py`, shared with the terminal chat): `step` ("Searching trains Bengaluru → Mysuru…"), `route` (the router's decision), `reply` (the AI message text; every turn ends with one, a clarifying question included), `candidates` (Discovery's checked picks), `itinerary` (the plan finalize showed: itinerary, open problems, unfixable flag, cost text from Python), `error`. Events come from this turn's node updates (`stream_mode=["updates", "custom"]`), never the saved state, which still holds the last turn's picks and plan. Steps are sent while the work happens, through LangGraph's stream writer (`yatra/progress.py`, a no-op outside a graph run): each slow node (Discovery, Planner, Critic, planner_fix) reports one as it starts ("Planning your trip to Shimla…", "Fixing: day 2 is too packed…"), and `run_tool_call` reports each tool call. A first `step` is sent at once.
 
-**Frontend (React + Vite)**
+**Frontend (React + Vite, in `web/`)**
+
+- **Rule: Never render server or model text as HTML: no dangerouslySetInnerHTML, no markdown-to-HTML. Model output is untrusted. The localStorage token decision depends on this.** Every text from the API (replies, place names, activity titles, error details) is rendered as a React text node, which React escapes. oxlint's `react/no-danger` is an error in `npm run lint`.
+- Plumbing: `web/src/api.js` is the only place that calls the API. Base URL `VITE_API_URL` (empty in development: the Vite dev server proxies `/api` to `localhost:8000`, so there's no CORS locally; SSE streams through the proxy unbuffered, checked in step 23). Errors become an `ApiError(status, message)`; FastAPI's 422 list becomes one sentence.
+- Session: `{token, name}` in `localStorage` (matches the 7-day token; survives reloads). A 401 from any call clears it and shows the sign-in form. The alternative (an httpOnly cookie) needs CSRF handling; `localStorage` is safe enough only because of the rule above.
+- Waking banner (`ServerBanner`): pings `/api/health` on load; shown only if no answer within 1.5 s (a warm server never flashes it); retries every 3 s; after 2 minutes shows "The server isn't responding" with Retry. `role="status"`, so screen readers announce it.
 
 - Left: chat panel with a live agent-steps feed.
 - Right: itinerary panel — day cards, transport options, cost summary per head and total, price-source labels, "check live price" links.
