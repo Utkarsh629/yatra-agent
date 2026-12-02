@@ -49,9 +49,9 @@ Yatra Agent is a multi-agent travel planner for Indian families and groups: it h
 | Cost | Runs entirely on free tiers; about 6–9 LLM calls per planned trip |
 | Resilience | Gemini rate-limit errors fall back to Groq automatically; a failed data provider never crashes a plan |
 | Latency | First streamed step under 3 s; full plan under 45 s (backend already awake) |
-| Access | Shared access code + name; `DAILY_AGENT_RUNS` (20) Discovery/Planner runs per name per IST day |
+| Access | Sign in with Google, invite-only (`allowed_emails`, plus `ADMIN_EMAILS`); `DAILY_AGENT_RUNS` (20) Discovery/Planner runs per user per IST day; the sample trip needs no sign-in |
 | Honesty | Every price shows its source; no fake "live" data |
-| Config | Model names, keys and access code in `.env`, never in code or GitHub |
+| Config | Model names, keys, `SESSION_SECRET`, `GOOGLE_CLIENT_ID` and `ADMIN_EMAILS` in `.env`, never in code or GitHub |
 | Debuggability | Every run traced in LangSmith |
 | Privacy | Users told not to enter personal details (free-tier prompts may be used by the provider) |
 
@@ -100,7 +100,7 @@ Every node reads and writes one shared `TripState`, saved after each step by the
 | 7 | Database | PostgreSQL + pgvector on Neon | MongoDB Atlas, SQLite | One store for trips, checkpoints and vectors; Neon wakes automatically |
 | 8 | Backend | FastAPI + SSE streaming | Flask, Spring Boot | Same Python codebase as agents; async streaming of agent steps |
 | 9 | Frontend | React (Vite, JavaScript) + Tailwind v4 (`@tailwindcss/vite`, colours as `@theme` tokens); Fraunces display font self-hosted via `@fontsource-variable/fraunces` (no Google CDN); `lucide-react` icons | Streamlit, Next.js, TypeScript, component libraries | Already known; looks like a product, not a prototype |
-| 10 | Auth | Access code + name, daily limit, sample trip | Real login (Clerk, JWT) | Same protection for 5 users at a fraction of the work. Future scope |
+| 10 | Auth | Google sign-in (Google Identity Services button → ID token verified once with `google-auth`), then our own 7-day HMAC session token; invite-only allowlist checked on every request; daily limit; public sample trip | Shared access code + name (v1 until Day 3); Clerk/Auth0; Google OAuth code flow | Real identities and revocable access for an invite-only demo with no extra service or library (google-auth was already installed). The access code replaced: names were self-chosen and couldn't be revoked |
 | 11 | Tracing | LangSmith | Langfuse | Zero-code with LangGraph (env vars only) |
 | 12 | Deployment | Vercel + Render + Neon | HF Spaces, Cloud Run | Free, deploys from GitHub; cold start handled in UI |
 | 13 | Budget extraction | Intake copies the stated budget into `budget_total_inr` or `budget_per_person_inr`; `TripRequest.total_budget()` computes the group total in code (per-person × `group_size`, else × number of members) | LLM converts every budget to a total | LLMs are unreliable at arithmetic; plain code is testable |
@@ -161,9 +161,19 @@ CREATE TABLE destinations (
   embedding vector(768)
 );
 
+CREATE TABLE users (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- stable user id: thread prefix, trips, usage
+  google_sub TEXT NOT NULL UNIQUE,                     -- Google's account id (email can change)
+  email TEXT NOT NULL, display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),  -- refreshed from ADMIN_EMAILS at sign-in
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE allowed_emails (email TEXT PRIMARY KEY, added_at TIMESTAMPTZ DEFAULT now());  -- the invite list
+CREATE TABLE access_requests (email TEXT PRIMARY KEY, name TEXT, requested_at TIMESTAMPTZ DEFAULT now());
+
 CREATE TABLE trips (
   id UUID PRIMARY KEY,
-  user_name TEXT, thread_id TEXT,
+  user_id BIGINT REFERENCES users(id), thread_id TEXT,
   request JSONB, itinerary JSONB,
   problems JSONB,                          -- the Critic's open items, as streamed
   created_at TIMESTAMPTZ DEFAULT now()     -- first saved; a re-plan keeps it
@@ -171,10 +181,10 @@ CREATE TABLE trips (
 CREATE UNIQUE INDEX trips_thread_id ON trips (thread_id);  -- one trip per chat
 
 CREATE TABLE usage (
-  user_name TEXT, day DATE,  -- day = the IST date
-  plans INT DEFAULT 0,       -- agent runs (Discovery + Planner), not finished plans
-  PRIMARY KEY (user_name, day)
+  user_id BIGINT REFERENCES users(id), day DATE,  -- day = the IST date
+  plans INT DEFAULT 0       -- agent runs (Discovery + Planner), not finished plans
 );
+CREATE UNIQUE INDEX usage_user_day ON usage (user_id, day);
 
 CREATE TABLE eval_runs (
   id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ DEFAULT now(),
@@ -213,7 +223,10 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | /api/session | `{code, name}` → `{token, name}`; wrong code → 401, bad name → 422 |
+| GET | /api/config | `{google_client_id, dev_login}` for the sign-in page (the client id is public) |
+| POST | /api/session/google | `{credential}` (Google ID token) → `{token, user: {name, email, role}}`; unverifiable → 401; Google keys unreachable → 503; not invited → 403 `{code: "not_invited", requested}` |
+| POST | /api/access-request | `{credential}` (the same Google ID token) → saves (email, name) once per email |
+| POST | /api/session/dev | `{email}` → like Google sign-in, invite check included; 404 unless `FAKE_GRAPH=true` |
 | POST | /api/chat | `{message, thread_id?}` with `Authorization: Bearer <token>`; streams steps + final reply via SSE. No/bad/expired token → 401; another name's thread → 403; daily limit reached → 429 |
 | GET | /api/trips | The user's saved trips, newest first, max 50: `[{id, destination, days, created_at}]` |
 | GET | /api/trips/{id} | `{id, thread_id, created_at, plan}`; `plan` has the `itinerary` event's shape, `thread_id` continues the chat. Missing or another name's → 404; not a UUID → 422 |
@@ -243,16 +256,25 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 
 **Auth and quota**
 
-- Shared access code (from `.env`) + a name; the backend issues a simple signed session token (`yatra/api/auth.py`, stdlib `hmac`, no JWT library): `base64url("name|expiry") + "." + base64url(HMAC-SHA256(SESSION_SECRET, payload))`, valid 7 days. The code and the signature are compared with `hmac.compare_digest`. Changing `SESSION_SECRET` logs everyone out (v1's only revocation; no logout or refresh tokens).
-- Names are normalized (trimmed, lowercased, inner spaces squeezed) and limited to 1–30 of `a-z 0-9 space . _ -`. No `:`, because thread ids use it.
-- Chats belong to names: the server mints new thread ids as `"{name}:{uuid}"` and rejects (403) a thread id that doesn't start with the token's `"{name}:"`. The check runs in a dependency, before the stream starts, so it can still send a status code.
-- Known limit: names are self-chosen, so anyone with the code can pick a new name (and get a fresh daily allowance) or use a friend's name. Fine for 5 friends who share the code privately.
-- Saved trips (F10, `yatra/api/trips.py`): **one trip per chat**. The API saves the trip when the chat loop sees an `itinerary` event (only sent after finalize ran), before sending it, so a disconnect can't lose it. It stores the event's itinerary and problems JSON plus the `TripRequest` from the saved state, upserted on `thread_id`: a re-plan in the same chat replaces the trip, **even a re-plan to a different destination**, keeping its id and `created_at`. The upsert's `DO UPDATE … WHERE trips.user_name = EXCLUDED.user_name` is a database-level ownership guard (a blocked save is logged). Reading a trip rebuilds the event with `itinerary_event()`, so a saved trip has the same shape as a live one and cost text still comes from Python. A failed save is logged and the turn goes on. The graph knows nothing about users; the terminal chat saves nothing. Opening a saved trip shows its itinerary; new messages continue its thread (no history endpoint, so old messages aren't shown). `MemoryTrips` stands in for `FAKE_GRAPH` mode.
-- Daily limit (`yatra/api/usage.py`): `DAILY_AGENT_RUNS` (default 20) Discovery and Planner runs per name per IST day; Clarify and the no-change reply don't count. The day is the IST date, computed in Python and passed to SQL. A run is counted when the turn's `route` event says `discover` or `plan`, with one `INSERT … ON CONFLICT DO UPDATE SET plans = usage.plans + 1`; a failed count is logged and the turn goes on. The `plans` column keeps its name (no migration) and holds agent runs.
+- **Sign-in (`yatra/api/auth.py`):** the browser shows Google's button (Google Identity Services, loaded from `accounts.google.com`; it can't be self-hosted) and posts the ID token once to `/api/session/google`. `verify_google_token()` checks it with `google.oauth2.id_token.verify_oauth2_token` (Google's signature, `aud` = `GOOGLE_CLIENT_ID`, `exp`, issuer), then `email_verified`. It catches `ValueError` **and** `GoogleAuthError` (the installed google-auth raises the latter for a wrong issuer; Google's sample catches only `ValueError`); failing to fetch Google's keys (`TransportError`) is a 503, not "invalid". The user key is Google's `sub`, never the email. The keys are fetched on every sign-in (no cache: about one sign-in per user per week; a `shortcut:` comment says when to cache).
+- **Session token:** after the invite check the backend issues its own 7-day token, `base64url("user_id|expiry") + "." + base64url(HMAC-SHA256(SESSION_SECRET, payload))` (stdlib `hmac`, no JWT library; signatures compared with `hmac.compare_digest`). Changing `SESSION_SECRET` logs everyone out.
+- **Invite-only flow:** an email may sign in if it's in `ADMIN_EMAILS` (always; they get `role = 'admin'`) or on `allowed_emails`. Otherwise `/api/session/google` answers 403 `{code: "not_invited", requested}` and creates no user row; the UI shows "Yatra is invite-only" with "Request access", or "Your request is pending" when `requested` is true. "Request access" posts the same Google ID token to `/api/access-request` (so nobody can request in someone else's name), saved once per email. The admin reviews with `scripts/access.py requests` and runs `allow <email>`; `revoke <email>` and `list` complete it. No email is sent yet (future work).
+- **Checked on every request:** `current_user` reads the token, then loads the user and whether their email is still invited, in one query. A revoked user gets 403 `{code: "access_removed"}` on their next request, despite a valid 7-day token; a token for a deleted user is a 401. `require_admin` (no admin endpoints yet) needs both `role = 'admin'` and the email still in `ADMIN_EMAILS`.
+- **Chats belong to users:** new thread ids are `"{user_id}:{uuid}"`; a thread id that doesn't start with the user's `"{user_id}:"` is a 403 (the `:` keeps user 1 out of user 11's threads). The check runs in a dependency, before the stream starts, so it can still send a status code. Trips and usage are keyed by `user_id`.
+- **Dev sign-in:** `/api/session/dev {email}` signs in without Google for building the UI. It answers 404 unless `FAKE_GRAPH=true` (checked on every call, not at import), and the invite check still applies. `FAKE_GRAPH` mode keeps users, invites and requests in memory (`MemoryUsers`).
+- Saved trips (F10, `yatra/api/trips.py`): **one trip per chat**. The API saves the trip when the chat loop sees an `itinerary` event (only sent after finalize ran), before sending it, so a disconnect can't lose it. It stores the event's itinerary and problems JSON plus the `TripRequest` from the saved state, upserted on `thread_id`: a re-plan in the same chat replaces the trip, **even a re-plan to a different destination**, keeping its id and `created_at`. The upsert's `DO UPDATE … WHERE trips.user_id = EXCLUDED.user_id` is a database-level ownership guard (a blocked save is logged). Reading a trip rebuilds the event with `itinerary_event()`, so a saved trip has the same shape as a live one and cost text still comes from Python. A failed save is logged and the turn goes on. The graph knows nothing about users; the terminal chat saves nothing. Opening a saved trip shows its itinerary; new messages continue its thread (no history endpoint, so old messages aren't shown). `MemoryTrips` stands in for `FAKE_GRAPH` mode.
+- Daily limit (`yatra/api/usage.py`): `DAILY_AGENT_RUNS` (default 20) Discovery and Planner runs per user per IST day; Clarify and the no-change reply don't count. The day is the IST date, computed in Python and passed to SQL. A run is counted when the turn's `route` event says `discover` or `plan`, with one `INSERT … ON CONFLICT DO UPDATE SET plans = usage.plans + 1`; a failed count is logged and the turn goes on. The `plans` column keeps its name (no migration) and holds agent runs.
 - The check runs in a dependency before the stream starts: at the limit, `/api/chat` answers 429 ("You've used all N plans for today. Come back after midnight (IST) for more.", N from the setting; the UI shows it in the amber info style, not as an error). The route isn't known before intake runs, so at the limit **every** turn gets the 429, a clarifying one included; that also saves the intake LLM call.
 - Known limit: check and count are separate steps, so two turns sent at once at limit − 1 can both run (the UI sends one turn at a time).
 - Two stores, same methods: `PostgresUsage` (the `usage` table, on the API's pool) and `MemoryUsage` (a dict, `FAKE_GRAPH` mode only, so the 429 path runs in unit tests and in UI work).
 - Sample trip needs no code, so recruiters can see the output instantly.
+
+**What users can't do (security boundaries)**
+
+- **Only this API surface.** Public: `/api/health`, `/api/config`, the sign-in endpoints and `/api/access-request` (each needs a Google-verified token except health and config; dev sign-in only in fake mode). Everything else (`/api/chat`, `/api/trips`, `/api/trips/{id}`) needs our token and a still-invited email, checked on every request. A user can only continue their own threads (403) and read their own trips (404 for others'). There are no admin endpoints, no delete or update endpoints, and no way to run SQL or change another user's data.
+- **The agents can't write anything.** Their tools are read-only searches (destinations in Postgres with fixed, parameterised SQL; trains and flights from data files and arithmetic). The graph has no user identity and no access to `users`, `trips` or `usage`. So a prompt injection in a user's message (or in the dataset) can at worst change the text of that user's own plan: it can't reach other users, write data or call anything outside the tools. Money, routing and checks are plain code.
+- **Model output is untrusted text.** The UI renders every server or model string as plain React text, never HTML (oxlint `react/no-danger` enforces it), which is also why the session token can live in `localStorage`.
+- **Credentials stay on the server.** `DATABASE_URL`, the Gemini/Groq/LangSmith keys and `SESSION_SECRET` live only in the backend's env (Render); the browser and Vercel get only the API URL and the public Google client id. Usage is capped per user per day (`DAILY_AGENT_RUNS`).
 
 **Deployment**
 
@@ -261,7 +283,7 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 | Frontend | Vercel | Auto-deploy from GitHub |
 | Backend | Render (free) | Sleeps after ~15 min idle; UI handles the wake-up |
 | Database | Neon (free) | Wakes automatically on first query |
-| Secrets | Render and Vercel env vars; `.env.example` in the repo | Never commit real keys or the access code |
+| Secrets | Render and Vercel env vars; `.env.example` in the repo | Never commit real keys or `SESSION_SECRET`; Vercel gets only the API URL (nothing secret) |
 
 ## Observability and evaluation
 
@@ -309,7 +331,7 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 
 **Day 3 — API, UI, deploy**
 
-- [ ] FastAPI endpoints + SSE streaming, access code, daily limit
+- [ ] FastAPI endpoints + SSE streaming, Google sign-in (invite-only), daily limit
 - [ ] React chat + itinerary panel + saved trips + sample trip
 - [ ] Deploy to Vercel, Render, Neon; test with friends
 
@@ -335,7 +357,8 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 - Live fares and availability providers behind the same interface
 - Mid-trip replanning ("train delayed 3 hours, fix today")
 - Tools exposed as MCP servers
-- Real authentication; LLM-as-judge quality evals; maps view
+- Email notifications for access requests (to the admin) and approvals (to the requester); an admin page instead of `scripts/access.py`
+- LLM-as-judge quality evals; maps view
 - Travel time between activities isn't modelled or checked: only overlaps are, so two far-apart places back to back pass the Critic (only the LLM review may catch it)
 
 **Interview talking points**

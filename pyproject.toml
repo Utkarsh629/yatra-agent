@@ -13,6 +13,7 @@ dependencies = [
     "langgraph-checkpoint-postgres>=3.2.1",
     "fastapi>=0.135",
     "uvicorn>=0.55.0",
+    "google-auth[requests]>=2.63.1",
 ]
 
 [dependency-groups]

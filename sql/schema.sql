@@ -21,9 +21,28 @@ ALTER TABLE destinations ADD COLUMN IF NOT EXISTS lon DOUBLE PRECISION;
 ALTER TABLE destinations ADD COLUMN IF NOT EXISTS airport_km INT;  -- road km, airport -> destination
 ALTER TABLE destinations ADD COLUMN IF NOT EXISTS station_km INT;  -- road km, railhead -> destination; NULL = no railway
 
+-- Sign-in with Google, invite-only (Day 3). Emails are stored lowercase.
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- the stable user id: thread prefix, trips, usage
+  google_sub TEXT NOT NULL UNIQUE,                     -- Google's account id; email can change, sub can't
+  email TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),  -- refreshed from ADMIN_EMAILS at sign-in
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS allowed_emails (  -- the invite list; scripts/access.py allow / revoke
+  email TEXT PRIMARY KEY,
+  added_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS access_requests (  -- "Request access" from the invite-only screen, once per email
+  email TEXT PRIMARY KEY,
+  name TEXT,
+  requested_at TIMESTAMPTZ DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS trips (
   id UUID PRIMARY KEY,
-  user_name TEXT, thread_id TEXT,
+  user_id BIGINT REFERENCES users(id), thread_id TEXT,
   request JSONB, itinerary JSONB,
   created_at TIMESTAMPTZ DEFAULT now()   -- when the chat's trip was first saved; a re-plan keeps it
 );
@@ -32,10 +51,19 @@ ALTER TABLE trips ADD COLUMN IF NOT EXISTS problems JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS trips_thread_id ON trips (thread_id);
 
 CREATE TABLE IF NOT EXISTS usage (
-  user_name TEXT, day DATE,  -- day = the IST date
-  plans INT DEFAULT 0,       -- agent runs (Discovery + Planner), not finished plans; checked against DAILY_AGENT_RUNS
-  PRIMARY KEY (user_name, day)
+  user_id BIGINT REFERENCES users(id),
+  day DATE,                  -- the IST date
+  plans INT DEFAULT 0        -- agent runs (Discovery + Planner), not finished plans; checked against DAILY_AGENT_RUNS
 );
+
+-- One-time switch from name keys to user ids (Google sign-in). Both tables were empty when this ran
+-- (checked 2 Dec 2026), so dropping user_name lost nothing; on a fresh or already-switched database
+-- these lines do nothing. Dropping usage.user_name also drops the old (user_name, day) primary key.
+ALTER TABLE trips DROP COLUMN IF EXISTS user_name;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id);
+ALTER TABLE usage DROP COLUMN IF EXISTS user_name;
+ALTER TABLE usage ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id);
+CREATE UNIQUE INDEX IF NOT EXISTS usage_user_day ON usage (user_id, day);  -- the add_run upsert's conflict target
 
 CREATE TABLE IF NOT EXISTS eval_runs (
   id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ DEFAULT now(),

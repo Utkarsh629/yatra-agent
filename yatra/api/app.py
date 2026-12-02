@@ -1,6 +1,5 @@
 """The HTTP API: chat turns streamed as Server-Sent Events. Run: uv run uvicorn yatra.api.app:app --reload"""
 
-import hmac
 import logging
 import os
 import uuid
@@ -10,11 +9,12 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import BaseModel, Field
 
-from yatra.api.auth import current_user, make_token, normalize_name
+from yatra.api.auth import current_user, make_token, not_invited, verify_google_token
 from yatra.api.trips import MemoryTrips, PostgresTrips
 from yatra.api.usage import MemoryUsage, PostgresUsage, counts_toward_limit
+from yatra.api.users import MemoryUsers, PostgresUsers, User, admin_emails
 from yatra.config import flag, require, setup_logging
 from yatra.events import turn_events
 
@@ -24,16 +24,21 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager  # FastAPI runs the code before `yield` at startup and the rest at shutdown
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_logging()
-    # Read at startup, so a missing setting stops the server now and not at the first login.
-    app.state.access_code = require("ACCESS_CODE")
+    # Read at startup, so a missing setting stops the server now and not at the first sign-in.
     app.state.session_secret = require("SESSION_SECRET")
+    app.state.google_client_id = require("GOOGLE_CLIENT_ID")
+    app.state.admin_emails = admin_emails()
+    if not app.state.admin_emails:
+        logger.warning("ADMIN_EMAILS is empty: only emails on allowed_emails can sign in")
     app.state.daily_limit = int(os.getenv("DAILY_AGENT_RUNS", "20"))  # not a number -> fails at startup
-    if flag("FAKE_GRAPH"):
+    app.state.fake_mode = flag("FAKE_GRAPH")  # also switches on the dev sign-in (POST /api/session/dev)
+    if app.state.fake_mode:
         from yatra.api.fake_graph import build_fake_graph  # imported only when used
         logger.warning("FAKE_GRAPH=true: canned replies, no LLM calls, no database; usage counted in memory")
         app.state.graph = build_fake_graph()
         app.state.usage = MemoryUsage()
         app.state.trips = MemoryTrips()
+        app.state.users = MemoryUsers()
         yield
     else:
         from psycopg_pool import ConnectionPool
@@ -46,21 +51,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.graph = build_graph(pooled_checkpointer(pool))
             app.state.usage = PostgresUsage(pool)
             app.state.trips = PostgresTrips(pool)
+            app.state.users = PostgresUsers(pool)
             yield
 
 
 app = FastAPI(title="Yatra Agent", lifespan=lifespan)
 
 
-class SessionIn(BaseModel):
-    code: str = Field(min_length=1, max_length=200)
-    # AfterValidator runs normalize_name after the str check; its ValueError becomes a 422 reply.
-    name: Annotated[str, AfterValidator(normalize_name)]
+class GoogleIn(BaseModel):
+    credential: str = Field(min_length=1, max_length=4_096)  # the ID token (a JWT) from Google's button
+
+
+class DevIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+
+
+class SessionUser(BaseModel):
+    name: str
+    email: str
+    role: str
 
 
 class SessionOut(BaseModel):
     token: str
-    name: str
+    user: SessionUser
 
 
 class ChatIn(BaseModel):
@@ -74,29 +88,69 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-@app.post("/api/session")
-def session(body: SessionIn, request: Request) -> SessionOut:
-    """Shared access code + a name -> a 7-day token. The UI sends it as "Authorization: Bearer <token>"."""
-    if not hmac.compare_digest(body.code.encode(), request.app.state.access_code.encode()):
-        raise HTTPException(401, "Wrong access code")
-    return SessionOut(token=make_token(body.name, request.app.state.session_secret), name=body.name)
+@app.get("/api/config")
+def config(request: Request) -> dict:
+    """What the sign-in page needs. The Google client id is public (it's in every Google button)."""
+    return {"google_client_id": request.app.state.google_client_id, "dev_login": request.app.state.fake_mode}
 
 
-def owned_thread(body: ChatIn, user: Annotated[str, Depends(current_user)]) -> str:
-    """The chat's thread id: a new "name:uuid", or the client's id if it belongs to this name, else 403.
+def start_session(request: Request, google_sub: str, email: str, name: str) -> SessionOut:
+    """Invite check, then the user row, then our 7-day token. Not invited: no user row is created."""
+    state = request.app.state
+    email = email.lower()
+    admin = email in state.admin_emails
+    if not (admin or state.users.is_invited(email)):
+        raise not_invited(requested=state.users.has_requested(email))
+    user = state.users.sign_in(google_sub, email, name, "admin" if admin else "user")
+    return SessionOut(token=make_token(str(user.id), state.session_secret),
+                      user=SessionUser(name=user.display_name, email=user.email, role=user.role))
+
+
+def display_name(claims: dict) -> str:
+    return claims.get("name") or claims["email"].split("@")[0]
+
+
+@app.post("/api/session/google")
+def google_session(body: GoogleIn, request: Request) -> SessionOut:
+    """Google ID token -> our token. The UI sends ours as "Authorization: Bearer <token>" afterwards."""
+    claims = verify_google_token(body.credential, request.app.state.google_client_id)
+    return start_session(request, claims["sub"], claims["email"], display_name(claims))
+
+
+@app.post("/api/access-request")
+def access_request(body: GoogleIn, request: Request) -> dict:
+    """"Request access" from the invite-only screen. It takes the same Google ID token, so nobody can
+    ask in someone else's name. Saved once per email; asking again changes nothing."""
+    claims = verify_google_token(body.credential, request.app.state.google_client_id)
+    request.app.state.users.request_access(claims["email"].lower(), display_name(claims))
+    return {"status": "requested"}
+
+
+@app.post("/api/session/dev")
+def dev_session(body: DevIn, request: Request) -> SessionOut:
+    """FAKE_GRAPH only: sign in as an email without Google, for building the UI. The invite check still
+    applies. Checked on every call (not at import), so it can never be on in a real deployment."""
+    if not request.app.state.fake_mode:
+        raise HTTPException(404, "Not Found")
+    email = body.email.lower()
+    return start_session(request, f"dev:{email}", email, email.split("@")[0])
+
+
+def owned_thread(body: ChatIn, user: Annotated[User, Depends(current_user)]) -> str:
+    """The chat's thread id: a new "user_id:uuid", or the client's id if it is this user's, else 403.
     A dependency, not code in chat(): a generator's body only runs after the 200 and SSE headers are sent."""
     if body.thread_id is None:
-        return f"{user}:{uuid.uuid4().hex}"
-    if not body.thread_id.startswith(f"{user}:"):
+        return f"{user.id}:{uuid.uuid4().hex}"
+    if not body.thread_id.startswith(f"{user.id}:"):
         raise HTTPException(403, "This chat belongs to someone else")
     return body.thread_id
 
 
-def within_limit(request: Request, user: Annotated[str, Depends(current_user)]) -> str:
+def within_limit(request: Request, user: Annotated[User, Depends(current_user)]) -> User:
     """429 before the stream starts. The route isn't known until intake runs, so at the limit every
     turn is refused, a clarifying one included; that also saves the intake LLM call."""
     limit = request.app.state.daily_limit
-    if request.app.state.usage.runs_today(user) >= limit:
+    if request.app.state.usage.runs_today(user.id) >= limit:
         raise HTTPException(429, f"You've used all {limit} plans for today. Come back after midnight (IST) for more.")
     return user
 
@@ -105,7 +159,7 @@ def within_limit(request: Request, user: Annotated[str, Depends(current_user)]) 
 # thread, so a 30-second plan doesn't block other requests.
 @app.post("/api/chat", response_class=EventSourceResponse)
 def chat(body: ChatIn, request: Request, thread_id: Annotated[str, Depends(owned_thread)],
-         user: Annotated[str, Depends(within_limit)]) -> Iterable[ServerSentEvent]:
+         user: Annotated[User, Depends(within_limit)]) -> Iterable[ServerSentEvent]:
     yield ServerSentEvent(data=thread_id, event="thread")  # first, so a new chat learns its id
     config = {"configurable": {"thread_id": thread_id}}
     for item in turn_events(request.app.state.graph, config, body.message):
@@ -113,37 +167,37 @@ def chat(body: ChatIn, request: Request, thread_id: Annotated[str, Depends(owned
             # shortcut: check and add are separate, so two turns sent at once at limit-1 both run;
             # the UI allows one turn at a time. Upgrade to one atomic "add if under limit" if that matters.
             try:
-                request.app.state.usage.add_run(user)
+                request.app.state.usage.add_run(user.id)
             except Exception:  # a counting failure must not kill a plan the user is waiting for
-                logger.warning("Could not count a run for %s", user, exc_info=True)
+                logger.warning("Could not count a run for user %s", user.id, exc_info=True)
         if item["event"] == "itinerary":
             # Saved before it is sent: if the browser disconnects at the yield, the trip is still kept.
-            save_trip(request, user, thread_id, item["data"])
+            save_trip(request, user.id, thread_id, item["data"])
         yield ServerSentEvent(data=item["data"], event=item["event"])
 
 
-def save_trip(request: Request, user: str, thread_id: str, plan: dict) -> None:
+def save_trip(request: Request, user_id: int, thread_id: str, plan: dict) -> None:
     """One trip per chat: a re-plan replaces it. A failed save is logged; the user still gets the plan."""
     try:
         state = request.app.state
         values = state.graph.get_state({"configurable": {"thread_id": thread_id}}).values
         trip_request = values.get("request")  # set by intake earlier in the turn, so already checkpointed
-        state.trips.save(user, thread_id, plan, trip_request.model_dump(mode="json") if trip_request else None)
+        state.trips.save(user_id, thread_id, plan, trip_request.model_dump(mode="json") if trip_request else None)
     except Exception:
-        logger.warning("Could not save the trip for %s", user, exc_info=True)
+        logger.warning("Could not save the trip for user %s", user_id, exc_info=True)
 
 
 @app.get("/api/trips")
-def list_trips(request: Request, user: Annotated[str, Depends(current_user)]) -> list[dict]:
-    """This name's saved trips, newest first (at most 50)."""
-    return request.app.state.trips.list(user)
+def list_trips(request: Request, user: Annotated[User, Depends(current_user)]) -> list[dict]:
+    """This user's saved trips, newest first (at most 50)."""
+    return request.app.state.trips.list(user.id)
 
 
 @app.get("/api/trips/{trip_id}")
-def get_trip(trip_id: uuid.UUID, request: Request, user: Annotated[str, Depends(current_user)]) -> dict:
+def get_trip(trip_id: uuid.UUID, request: Request, user: Annotated[User, Depends(current_user)]) -> dict:
     """One saved trip: {id, thread_id, created_at, plan}; plan has the itinerary event's shape.
     thread_id lets the UI continue the chat. Someone else's trip is a 404, the same as a missing one."""
-    trip = request.app.state.trips.get(user, trip_id)
+    trip = request.app.state.trips.get(user.id, trip_id)
     if trip is None:
         raise HTTPException(404, "Trip not found")
     return trip

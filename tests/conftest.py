@@ -61,3 +61,68 @@ def groq_bad_request(code: str) -> groq.BadRequestError:
     response = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
     message = f"Error code: 400 - {{'error': {{'message': 'failed', 'type': 'invalid_request_error', 'code': '{code}'}}}}"
     return groq.BadRequestError(message, response=response, body={"error": {"code": code}})
+
+
+GOOGLE_CLIENT_ID = "test-client-id"
+
+
+@pytest.fixture
+def fake_google(monkeypatch):
+    """Replaces google-auth's id_token.verify_oauth2_token (the one network call in auth) with a fake
+    that reads the "credential" as an instruction:
+      "<email>" -> valid claims; "unverified:<email>" -> email_verified false;
+      "bad" -> ValueError (bad signature/expired); "wrong-issuer" -> GoogleAuthError; "offline" -> TransportError.
+    Like the real one, it rejects a token for another app (audience != GOOGLE_CLIENT_ID)."""
+    from google.auth import exceptions as google_errors
+
+    from yatra.api import auth
+
+    def verify(credential, request, audience):
+        if audience != GOOGLE_CLIENT_ID:
+            raise ValueError("Token has wrong audience")
+        if credential == "bad":
+            raise ValueError("Could not verify token signature.")
+        if credential == "wrong-issuer":
+            raise google_errors.GoogleAuthError("Wrong issuer.")
+        if credential == "offline":
+            raise google_errors.TransportError("Could not fetch certificates.")
+        verified = not credential.startswith("unverified:")
+        email = credential.removeprefix("unverified:")
+        return {"iss": "accounts.google.com", "aud": audience, "sub": f"sub-{email}", "email": email,
+                "email_verified": verified, "name": email.split("@")[0].title()}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
+
+
+@pytest.fixture
+def neon_user():
+    """Integration tests only: make_user() creates a test user on Neon and returns (store, user).
+    Afterwards every row the test users own is deleted (trips and usage first: they reference users).
+    Emails end in @yatra-test.invalid (.invalid is a reserved TLD), so they can't be anyone's."""
+    import uuid
+
+    from psycopg_pool import ConnectionPool
+
+    from yatra.api.users import PostgresUsers
+    from yatra.config import require
+    from yatra.graph.build import CONNECTION_KWARGS
+
+    with ConnectionPool(require("DATABASE_URL"), kwargs=CONNECTION_KWARGS, min_size=1, max_size=1) as pool:
+        store, made = PostgresUsers(pool), []
+
+        def make_user(name: str = "tester"):
+            tag = uuid.uuid4().hex[:8]
+            user = store.sign_in(f"test-sub-{tag}", f"{name}-{tag}@yatra-test.invalid", name, "user")
+            made.append(user)
+            return user
+
+        try:
+            yield store, make_user
+        finally:
+            ids, emails = [u.id for u in made], [u.email for u in made]
+            with pool.connection() as conn:  # "= ANY(%s)": psycopg sends the Python list as a SQL array
+                conn.execute("DELETE FROM trips WHERE user_id = ANY(%s)", (ids,))
+                conn.execute("DELETE FROM usage WHERE user_id = ANY(%s)", (ids,))
+                conn.execute("DELETE FROM users WHERE id = ANY(%s)", (ids,))
+                conn.execute("DELETE FROM allowed_emails WHERE email LIKE %s", ("%@yatra-test.invalid",))
+                conn.execute("DELETE FROM access_requests WHERE email LIKE %s", ("%@yatra-test.invalid",))

@@ -1,4 +1,4 @@
-"""The daily limit: Discovery and Planner runs per name per IST day (the steps that spend LLM quota).
+"""The daily limit: Discovery and Planner runs per user per IST day (the steps that spend LLM quota).
 
 Two stores with the same two methods: Postgres (the `usage` table) for the real app, and an in-memory
 dict for FAKE_GRAPH mode, so the 429 path runs in unit tests and the UI can be built against it.
@@ -27,28 +27,28 @@ class PostgresUsage:
     def __init__(self, pool: ConnectionPool) -> None:
         self.pool = pool
 
-    def runs_today(self, name: str) -> int:
+    def runs_today(self, user_id: int) -> int:
         with self.pool.connection() as conn:  # borrows a connection; returns it to the pool on exit
-            row = conn.execute("SELECT plans FROM usage WHERE user_name = %s AND day = %s",
-                               (name, ist_today())).fetchone()
+            row = conn.execute("SELECT plans FROM usage WHERE user_id = %s AND day = %s",
+                               (user_id, ist_today())).fetchone()
         return row["plans"] if row else 0  # the pool's connections return dict rows
 
-    def add_run(self, name: str) -> None:
+    def add_run(self, user_id: int) -> None:
         # One statement: the database does the +1, so two turns finishing together can't lose a count.
         with self.pool.connection() as conn:
-            conn.execute("""INSERT INTO usage (user_name, day, plans) VALUES (%s, %s, 1)
-                            ON CONFLICT (user_name, day) DO UPDATE SET plans = usage.plans + 1""",
-                         (name, ist_today()))
+            conn.execute("""INSERT INTO usage (user_id, day, plans) VALUES (%s, %s, 1)
+                            ON CONFLICT (user_id, day) DO UPDATE SET plans = usage.plans + 1""",
+                         (user_id, ist_today()))
 
 
 class MemoryUsage:
     """FAKE_GRAPH mode only: forgotten when the server restarts."""
 
     def __init__(self) -> None:
-        self.counts: Counter[tuple[str, date]] = Counter()  # a dict whose missing keys read as 0
+        self.counts: Counter[tuple[int, date]] = Counter()  # a dict whose missing keys read as 0
 
-    def runs_today(self, name: str) -> int:
-        return self.counts[(name, ist_today())]
+    def runs_today(self, user_id: int) -> int:
+        return self.counts[(user_id, ist_today())]
 
-    def add_run(self, name: str) -> None:
-        self.counts[(name, ist_today())] += 1
+    def add_run(self, user_id: int) -> None:
+        self.counts[(user_id, ist_today())] += 1

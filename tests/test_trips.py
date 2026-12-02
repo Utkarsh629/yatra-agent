@@ -20,8 +20,8 @@ def plan(monkeypatch) -> dict:
     return next(e["data"] for e in events if e["event"] == "itinerary")
 
 
-def check_store(store, plan: dict, ravi: str = "ravi", priya: str = "priya", thread: str = "ravi:1") -> None:
-    """The same behaviour from both stores. Neon passes unique names so it never touches real rows."""
+def check_store(store, plan: dict, ravi: int = 1, priya: int = 2, thread: str = "1:a") -> None:
+    """The same behaviour from both stores. ravi and priya are user ids; Neon passes real test users."""
     store.save(ravi, thread, plan, {"origin": "Delhi"})
     [first] = store.list(ravi)
     store.save(ravi, thread, plan, None)  # re-plan in the same chat
@@ -29,7 +29,7 @@ def check_store(store, plan: dict, ravi: str = "ravi", priya: str = "priya", thr
     assert again["id"] == first["id"] and again["created_at"] == first["created_at"]  # replaced, not added
     assert (again["destination"], again["days"]) == (plan["itinerary"]["destination"], len(plan["itinerary"]["days"]))
 
-    store.save(priya, thread, {**plan, "problems": []}, None)  # another name can't overwrite it
+    store.save(priya, thread, {**plan, "problems": []}, None)  # another user can't overwrite it
     assert store.get(ravi, first["id"])["plan"] == plan
     assert store.get(ravi, first["id"])["thread_id"] == thread
     assert store.list(priya) == []
@@ -42,17 +42,8 @@ def test_memory_trips(plan):
 
 
 @pytest.mark.integration
-def test_postgres_trips_on_neon(plan):
-    """Real `trips` table (needs sql/schema.sql re-run for the unique index), no LLM. Rows deleted after."""
-    from psycopg_pool import ConnectionPool
-
-    from yatra.config import require
-    from yatra.graph.build import CONNECTION_KWARGS
-
-    tag = uuid.uuid4().hex[:8]
-    with ConnectionPool(require("DATABASE_URL"), kwargs=CONNECTION_KWARGS, min_size=1, max_size=1) as pool:
-        try:
-            check_store(PostgresTrips(pool), plan, f"test-ravi-{tag}", f"test-priya-{tag}", f"test-ravi-{tag}:1")
-        finally:
-            with pool.connection() as conn:
-                conn.execute("DELETE FROM trips WHERE thread_id = %s", (f"test-ravi-{tag}:1",))
+def test_postgres_trips_on_neon(plan, neon_user):
+    """Real `trips` table, no LLM. Two fresh test users; the fixture deletes their rows afterwards."""
+    store, make_user = neon_user
+    ravi, priya = make_user("ravi"), make_user("priya")
+    check_store(PostgresTrips(store.pool), plan, ravi.id, priya.id, f"{ravi.id}:{uuid.uuid4().hex}")

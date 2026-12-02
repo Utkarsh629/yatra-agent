@@ -9,14 +9,17 @@ from yatra.api import fake_graph
 from yatra.api.app import app
 from yatra.api.auth import make_token
 from yatra.api.fake_graph import fake_route
+from conftest import GOOGLE_CLIENT_ID  # tests/ is on the import path (pytest adds it; no package)
 
-CODE, SECRET = "test-code", "test-secret"
+SECRET = "test-secret"
+ADMIN = "admin@example.com"
 
 
 @pytest.fixture(autouse=True)  # autouse: every test in this file gets these settings
-def auth_settings(monkeypatch):
-    monkeypatch.setenv("ACCESS_CODE", CODE)
+def auth_settings(monkeypatch, fake_google):  # fake_google: Google sign-in without the network
     monkeypatch.setenv("SESSION_SECRET", SECRET)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", GOOGLE_CLIENT_ID)
+    monkeypatch.setenv("ADMIN_EMAILS", f" {ADMIN.upper()} , ")  # spaces, case and empty parts are tidied
 
 
 @pytest.fixture
@@ -39,10 +42,16 @@ def sse_events(text: str) -> list[tuple[str, object]]:
 
 
 def login(client: TestClient, name: str = "Ravi") -> dict[str, str]:
-    """Log in and return the header that later requests send."""
-    response = client.post("/api/session", json={"code": CODE, "name": name})
+    """Invite <name>@example.com, sign in with (fake) Google, return the header later requests send."""
+    email = f"{name.lower()}@example.com"
+    client.app.state.users.allow(email)
+    response = client.post("/api/session/google", json={"credential": email})
     assert response.status_code == 200
     return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+def user_id(client: TestClient, name: str) -> int:
+    return client.app.state.users.users[f"sub-{name.lower()}@example.com"]["id"]
 
 
 def chat(client: TestClient, message: str, thread_id: str | None = None, name: str = "Ravi") -> list[tuple[str, object]]:
@@ -71,7 +80,7 @@ def test_health(client):
 def test_discover_turn_streams_steps_then_reply_and_picks(client):
     events = chat(client, "hill station in December")
     assert names(events) == ["thread", "step", "route", "step", "step", "reply", "candidates"]
-    assert events[0][1].startswith("ravi:")  # a new chat gets an id that names its owner
+    assert events[0][1].startswith(f"{user_id(client, 'Ravi')}:")  # a new chat's id starts with its owner's user id
     picks = events[-1][1]["picks"]
     assert [c["name"] for c in picks] == ["Shimla", "Mussoorie", "Nainital"]
     assert all(c["transport_total_inr"] and c["cost_text"].startswith("about ₹") and c["reason"] for c in picks)
@@ -101,23 +110,76 @@ def test_empty_message_is_rejected(client):
     assert client.post("/api/chat", json={"message": ""}, headers=login(client)).status_code == 422
 
 
-def test_session_normalizes_the_name(client):
-    response = client.post("/api/session", json={"code": CODE, "name": "  Ravi  Kumar "})
-    assert response.json()["name"] == "ravi kumar"
+# ---- sign-in with Google, invite-only ----
+
+def google(client: TestClient, credential: str):
+    return client.post("/api/session/google", json={"credential": credential})
 
 
-@pytest.mark.parametrize("body, status", [
-    ({"code": "wrong", "name": "ravi"}, 401), ({"code": CODE, "name": "ravi:x"}, 422), ({"code": CODE, "name": ""}, 422),
-])
-def test_bad_logins_are_rejected(client, body, status):
-    assert client.post("/api/session", json=body).status_code == status
+def test_config_gives_the_client_id_and_the_dev_flag(client):
+    assert client.get("/api/config").json() == {"google_client_id": GOOGLE_CLIENT_ID, "dev_login": True}
+
+
+def test_invited_sign_in_creates_the_user_and_returns_a_token(client):
+    client.app.state.users.allow("ravi@example.com")
+    body = google(client, "Ravi@Example.com").json()  # Google may return mixed case; we store lowercase
+    assert body["user"] == {"name": "Ravi", "email": "ravi@example.com", "role": "user"}
+    again = google(client, "Ravi@Example.com").json()
+    assert len(client.app.state.users.users) == 1  # the same Google account: the same user row
+    assert client.get("/api/trips", headers={"Authorization": f"Bearer {again['token']}"}).status_code == 200
+
+
+def test_admin_email_signs_in_without_an_invite(client):
+    assert google(client, ADMIN).json()["user"]["role"] == "admin"
+
+
+@pytest.mark.parametrize("credential, status", [("bad", 401), ("wrong-issuer", 401), ("unverified:ravi@example.com", 401),
+                                                ("offline", 503)])
+def test_unverifiable_google_tokens_are_rejected(client, credential, status):
+    client.app.state.users.allow("ravi@example.com")
+    assert google(client, credential).status_code == status
+
+
+def test_not_invited_then_request_access_then_pending(client):
+    first = google(client, "stranger@example.com")
+    assert first.status_code == 403
+    assert first.json()["detail"] == {"code": "not_invited", "message": "Yatra is invite-only.", "requested": False}
+    assert client.app.state.users.users == {}  # no user row for someone not invited
+    for _ in range(2):  # asking twice keeps one request
+        assert client.post("/api/access-request", json={"credential": "stranger@example.com"}).json() == {"status": "requested"}
+    assert [r["email"] for r in client.app.state.users.pending_requests()] == ["stranger@example.com"]
+    assert google(client, "stranger@example.com").json()["detail"]["requested"] is True  # UI: "request pending"
+
+
+def test_access_request_needs_a_real_google_token(client):
+    assert client.post("/api/access-request", json={"credential": "bad"}).status_code == 401
+    assert client.app.state.users.pending_requests() == []
+
+
+def test_revoking_blocks_the_next_request_despite_a_valid_token(client):
+    headers = login(client)
+    assert client.get("/api/trips", headers=headers).status_code == 200
+    client.app.state.users.revoke("ravi@example.com")
+    response = client.get("/api/trips", headers=headers)
+    assert response.status_code == 403 and response.json()["detail"]["code"] == "access_removed"
+    assert client.post("/api/chat", json={"message": "hi"}, headers=headers).status_code == 403
+
+
+def test_dev_sign_in_works_only_in_fake_mode(client, monkeypatch):
+    client.app.state.users.allow("dev@example.com")
+    assert client.post("/api/session/dev", json={"email": "dev@example.com"}).status_code == 200
+    assert client.post("/api/session/dev", json={"email": "other@example.com"}).status_code == 403  # still invite-only
+    client.app.state.fake_mode = False  # as in a real deployment (startup reads FAKE_GRAPH)
+    assert client.post("/api/session/dev", json={"email": "dev@example.com"}).status_code == 404
 
 
 @pytest.mark.parametrize("headers", [
     {},  # no token
     {"Authorization": "Bearer garbage"},
-    {"Authorization": f"Bearer {make_token('ravi', 'another-secret')}"},  # tampered: not signed by this server
-    {"Authorization": f"Bearer {make_token('ravi', SECRET, now=0)}"},  # expired in 1970
+    {"Authorization": f"Bearer {make_token('1', 'another-secret')}"},  # tampered: not signed by this server
+    {"Authorization": f"Bearer {make_token('1', SECRET, now=0)}"},  # expired in 1970
+    {"Authorization": f"Bearer {make_token('999', SECRET)}"},  # a valid signature, but no such user
+    {"Authorization": f"Bearer {make_token('ravi', SECRET)}"},  # an old name token: not a user id
 ])
 def test_chat_without_a_valid_token_is_401(client, headers):
     response = client.post("/api/chat", json={"message": "hi"}, headers=headers)
@@ -131,9 +193,13 @@ def test_someone_elses_thread_is_403(client):
     assert response.status_code == 403
 
 
-def test_a_name_that_is_a_prefix_of_another_cannot_take_its_thread(client):
-    thread_id = chat(client, "hill station", name="ravi kumar")[0][1]  # "ravi kumar:..."
-    response = client.post("/api/chat", json={"message": "plan it", "thread_id": thread_id}, headers=login(client, "ravi"))
+def test_a_user_id_that_is_a_prefix_of_another_cannot_take_its_thread(client):
+    """User 1 must not continue user 11's "11:..." thread: the check includes the ":"."""
+    for n in range(1, 12):
+        login(client, f"user{n}")
+    thread_id = chat(client, "hill station", name="user11")[0][1]
+    assert thread_id.startswith("11:")
+    response = client.post("/api/chat", json={"message": "plan it", "thread_id": thread_id}, headers=login(client, "user1"))
     assert response.status_code == 403
 
 
@@ -155,7 +221,7 @@ def test_daily_limit_counts_agent_runs_only(client):
     response = client.post("/api/chat", json={"message": "ask me"}, headers=login(client))
     assert response.status_code == 429  # every turn refused at the limit, even a clarifying one
     assert response.json()["detail"] == "You've used all 2 plans for today. Come back after midnight (IST) for more."
-    assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other names unaffected
+    assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other users unaffected
 
 
 def test_a_plan_is_saved_and_a_replan_replaces_it(client):

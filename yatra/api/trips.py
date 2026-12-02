@@ -33,37 +33,37 @@ class PostgresTrips:
     def __init__(self, pool: ConnectionPool) -> None:
         self.pool = pool
 
-    def save(self, user: str, thread_id: str, plan: dict, request: dict | None) -> None:
+    def save(self, user_id: int, thread_id: str, plan: dict, request: dict | None) -> None:
         # ON CONFLICT: a re-plan in the same chat replaces the trip, keeping its id and created_at.
-        # The WHERE is a database-level ownership guard: never overwrite another name's row.
+        # The WHERE is a database-level ownership guard: never overwrite another user's row.
         with self.pool.connection() as conn:
             written = conn.execute(
-                """INSERT INTO trips (id, user_name, thread_id, request, itinerary, problems)
+                """INSERT INTO trips (id, user_id, thread_id, request, itinerary, problems)
                    VALUES (%s, %s, %s, %s, %s, %s)
                    ON CONFLICT (thread_id) DO UPDATE
                    SET request = EXCLUDED.request, itinerary = EXCLUDED.itinerary, problems = EXCLUDED.problems
-                   WHERE trips.user_name = EXCLUDED.user_name""",
-                (uuid.uuid4(), user, thread_id, Jsonb(request), Jsonb(plan["itinerary"]), Jsonb(plan["problems"])),
+                   WHERE trips.user_id = EXCLUDED.user_id""",
+                (uuid.uuid4(), user_id, thread_id, Jsonb(request), Jsonb(plan["itinerary"]), Jsonb(plan["problems"])),
             ).rowcount
         if written == 0:
-            logger.warning("Trip not saved: thread %s belongs to another name, not %s", thread_id, user)
+            logger.warning("Trip not saved: thread %s belongs to another user, not %s", thread_id, user_id)
 
-    def list(self, user: str) -> list[dict]:
+    def list(self, user_id: int) -> list[dict]:
         """Newest first: id, destination, days, created_at (read out of the JSON, no extra columns)."""
         with self.pool.connection() as conn:
             return conn.execute(
                 """SELECT id, itinerary->>'destination' AS destination,
                           jsonb_array_length(itinerary->'days') AS days, created_at
-                   FROM trips WHERE user_name = %s ORDER BY created_at DESC LIMIT %s""",
-                (user, LIST_LIMIT),
+                   FROM trips WHERE user_id = %s ORDER BY created_at DESC LIMIT %s""",
+                (user_id, LIST_LIMIT),
             ).fetchall()
 
-    def get(self, user: str, trip_id: uuid.UUID) -> dict | None:
-        """None if the trip doesn't exist or isn't this name's: the API answers 404 for both."""
+    def get(self, user_id: int, trip_id: uuid.UUID) -> dict | None:
+        """None if the trip doesn't exist or isn't this user's: the API answers 404 for both."""
         with self.pool.connection() as conn:
             row = conn.execute(
-                "SELECT id, thread_id, created_at, itinerary, problems FROM trips WHERE id = %s AND user_name = %s",
-                (trip_id, user),
+                "SELECT id, thread_id, created_at, itinerary, problems FROM trips WHERE id = %s AND user_id = %s",
+                (trip_id, user_id),
             ).fetchone()
         if row is None:
             return None
@@ -77,27 +77,27 @@ class MemoryTrips:
     def __init__(self) -> None:
         self.rows: dict[str, dict] = {}
 
-    def save(self, user: str, thread_id: str, plan: dict, request: dict | None) -> None:
+    def save(self, user_id: int, thread_id: str, plan: dict, request: dict | None) -> None:
         old = self.rows.get(thread_id)
-        if old is not None and old["user_name"] != user:  # same guard as the SQL WHERE
-            logger.warning("Trip not saved: thread %s belongs to another name, not %s", thread_id, user)
+        if old is not None and old["user_id"] != user_id:  # same guard as the SQL WHERE
+            logger.warning("Trip not saved: thread %s belongs to another user, not %s", thread_id, user_id)
             return
         self.rows[thread_id] = {
             "id": old["id"] if old else uuid.uuid4(),
             "created_at": old["created_at"] if old else datetime.now(timezone.utc),
-            "user_name": user, "thread_id": thread_id, "request": request,
+            "user_id": user_id, "thread_id": thread_id, "request": request,
             "itinerary": plan["itinerary"], "problems": plan["problems"],
         }
 
-    def list(self, user: str) -> list[dict]:
-        rows = sorted((r for r in self.rows.values() if r["user_name"] == user),
+    def list(self, user_id: int) -> list[dict]:
+        rows = sorted((r for r in self.rows.values() if r["user_id"] == user_id),
                       key=lambda r: r["created_at"], reverse=True)[:LIST_LIMIT]
         return [{"id": r["id"], "destination": r["itinerary"]["destination"], "days": len(r["itinerary"]["days"]),
                  "created_at": r["created_at"]} for r in rows]
 
-    def get(self, user: str, trip_id: uuid.UUID) -> dict | None:
+    def get(self, user_id: int, trip_id: uuid.UUID) -> dict | None:
         for r in self.rows.values():
-            if r["id"] == trip_id and r["user_name"] == user:
+            if r["id"] == trip_id and r["user_id"] == user_id:
                 return {"id": r["id"], "thread_id": r["thread_id"], "created_at": r["created_at"],
                         "plan": to_plan(r["itinerary"], r["problems"])}
         return None

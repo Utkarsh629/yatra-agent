@@ -1018,6 +1018,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "langchain-google-genai" },
     { name = "langchain-groq" },
     { name = "langgraph" },
@@ -1037,6 +1038,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.135" },
+    { name = "google-auth", extras = ["requests"], specifier = ">=2.63.1" },
     { name = "langchain-google-genai" },
     { name = "langchain-groq", specifier = ">=1.2.1" },
     { name = "langgraph" },
