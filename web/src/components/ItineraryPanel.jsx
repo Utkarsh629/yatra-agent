@@ -31,7 +31,7 @@ function Leg({ leg }) {
         )}
       </div>
       {/* first-letter:uppercase: the first line may start lowercase (it continues "Title:" in the terminal) */}
-      {leg.lines.map((line, i) => <p key={i} className="mt-1 text-sm first-letter:uppercase">{line}</p>)}
+      {leg.lines.map((line, i) => <p key={i} className="mt-1 text-sm first-letter:uppercase">{line.text}</p>)}
       {url && (
         <a href={url} target="_blank" rel="noopener noreferrer"
           className="mt-2 inline-block rounded-sm text-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">

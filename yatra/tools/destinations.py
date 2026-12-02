@@ -12,7 +12,7 @@ from yatra.db import connect
 from yatra.itinerary import leg_cost
 from yatra.llm import get_embeddings, query_text
 from yatra.models import Destination, DestinationType, Month, TripRequest
-from yatra.tools.transport import Mode, TransportOption, resolve_origin, search_transport
+from yatra.tools.transport import Mode, TransportOption, mode_label, resolve_origin, search_transport
 
 STAY_SHARE_OF_BUDGET = 0.7  # without train/flight prices, ~30% of the budget is kept for them
 DEFAULT_DAYS = 4
@@ -37,6 +37,24 @@ class Candidate(Destination):
     transport_total_inr: int | None = None
     transport_mode: Mode | None = None
     transport_road_km: int | None = None  # road leg from the station/airport, if any
+    reason: str | None = None  # why Discovery picked it (money-free); set only on Discovery's final picks
+
+
+class PickInfo(BaseModel):
+    """What Discovery says around its picks; the terminal reply and the UI show the same pieces."""
+    note: str | None = None  # the agent's own caveat, e.g. a relaxed filter
+    footnote: str | None = None  # how to read the estimates; None when there are no picks
+    assumptions: list[str] = []  # deduplicated, first-seen order
+
+
+def cost_text(c: Candidate) -> str:
+    """A pick's cost as shown to the user (money text stays in Python)."""
+    ground = c.estimated_ground_cost_inr
+    if c.transport_total_inr is None:
+        return f"about ₹{ground:,} for the group"
+    travel = c.transport_total_inr
+    by = mode_label(c.transport_mode, c.transport_road_km)
+    return f"about ₹{ground:,} stay + ₹{travel:,} by {by} both ways = ₹{ground + travel:,} for the group"
 
 
 def fits_budget(candidate: Candidate, budget: int | None) -> bool:

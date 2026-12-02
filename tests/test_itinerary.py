@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from yatra.graph.build import CHECKPOINT_SERDE
 from yatra.itinerary import (
-    Activity, DayPlan, LegView, PlannerDraft, TripCost, attach_options, build_itinerary, leg_view, trip_cost,
+    Activity, DayPlan, LegLine, LegView, PlannerDraft, TripCost, attach_options, build_itinerary, leg_view, trip_cost,
 )
 from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import LastMile, TransportOption
@@ -142,15 +142,18 @@ def test_per_person_text():
 
 def test_leg_view_for_the_ui():
     assert leg_view("Getting there", None) == LegView(
-        title="Getting there", lines=["not priced (no data)."], source_text=None, check_url=None)
+        title="Getting there", mode=None, lines=[LegLine(kind="main", text="not priced (no data).")],
+        source_text=None, check_url=None)
     option = TransportOption(
         id="t", mode="train", name="Test Express", from_city="Bengaluru", to_hub="Goa", hours=12,
         fare_min_inr=700, fare_max_inr=700, source="curated", check_live_url="https://example.com",
         last_mile=LastMile(km=30, fare_per_person_inr=300, hours=1),
     )
     back = leg_view("Coming back", option, back=True)
-    assert back.title == "Coming back by train" and back.source_text == "Fare from our route list"
-    assert back.lines[0].startswith("first about 30 km by road") and back.lines[1].startswith("Then Test Express")
+    assert (back.title, back.mode, back.source_text) == ("Coming back by train", "train", "Fare from our route list")
+    assert [line.kind for line in back.lines] == ["road", "main"]  # home: the road leg first
+    assert back.lines[0].text.startswith("first about 30 km by road") and back.lines[1].text.startswith("Then Test Express")
+    assert [line.kind for line in leg_view("Getting there", option).lines] == ["main", "road"]
     assert back.check_url == "https://example.com"
     assert leg_view("Getting there", option.model_copy(update={"source": "distance_estimate"})).source_text \
         == "Estimated from distance"

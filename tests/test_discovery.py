@@ -8,13 +8,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
 from yatra.graph.nodes import discovery as discovery_module
 from yatra.graph.nodes.discovery import (
-    DiscoveryResult, Pick, discovery, format_reply, group_rule, keep_valid_picks, search_results, strip_money,
-    trip_facts,
+    DiscoveryResult, Pick, discovery, format_reply, group_rule, keep_valid_picks, pick_info, search_results,
+    strip_money, trip_facts, with_reasons,
 )
 from yatra.models import Member, TripRequest
 from yatra.tools import destinations as destinations_module
 from tests.conftest import FakeLLM
-from yatra.tools.destinations import Candidate, SearchResult, make_search_tool
+from yatra.tools.destinations import Candidate, PickInfo, SearchResult, make_search_tool
 
 
 def candidate(name: str, cost: int = 20_000, avoid_months: list[int] | None = None) -> Candidate:
@@ -248,3 +248,23 @@ def test_hill_station_in_december_then_pick_first():
     assert state["request"].destination.lower() == candidates[0].name.lower()
     assert state["route"] == "clarify"  # planning also needs days and origin
     assert state["asked"][-1] == "days"
+
+
+def test_pick_info_holds_what_the_reply_says_around_the_picks():
+    info = pick_info([(Pick(name="Ooty", reason="r"), OOTY)], ["A", "A", "B"], note="Relaxed the month.")
+    assert info == PickInfo(note="Relaxed the month.", footnote=info.footnote, assumptions=["A", "B"])
+    assert info.footnote.startswith("* Estimate for stay")  # no transport priced: trains/flights extra
+    priced = OOTY.model_copy(update={"transport_total_inr": 9_000, "transport_mode": "train"})
+    assert pick_info([(Pick(name="Ooty", reason=""), priced)], [], None).footnote.startswith("* Estimates.")
+    assert pick_info([], [], None).footnote is None  # nothing picked: nothing to explain
+
+
+def test_with_reasons_puts_each_reason_on_its_pick():
+    picks = with_reasons([(Pick(name="Ooty", reason="Cool in December."), OOTY), (Pick(name="Munnar", reason=""), MUNNAR)])
+    assert [(c.name, c.reason) for c in picks] == [("Ooty", "Cool in December."), ("Munnar", None)]
+    assert OOTY.reason is None  # model_copy: the search result itself is unchanged
+
+
+def test_pick_info_survives_the_checkpointer():
+    info = PickInfo(note="n", footnote="f", assumptions=["a"])
+    assert CHECKPOINT_SERDE.loads_typed(CHECKPOINT_SERDE.dumps_typed(info)) == info

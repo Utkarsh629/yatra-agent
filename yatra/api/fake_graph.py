@@ -19,7 +19,7 @@ from langgraph.graph.state import CompiledStateGraph
 from yatra.critic import check_itinerary
 from yatra.graph.build import CHECKPOINT_SERDE
 from yatra.graph.nodes.critic import finalize
-from yatra.graph.nodes.discovery import Pick, clean_reason, format_reply
+from yatra.graph.nodes.discovery import Pick, clean_reason, format_reply, pick_info, with_reasons
 from yatra.graph.state import TripState
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import TripRequest, destinations_by_name
@@ -67,8 +67,9 @@ def discovery(state: TripState) -> dict:
     # An empty reason falls back to the place's own description, as in the real node.
     kept = [(Pick(name=c.name, reason=""), c) for c in candidates]
     kept = [(pick.model_copy(update={"reason": clean_reason(pick, c)}), c) for pick, c in kept]
-    reply = format_reply(kept, notes, note="(fake mode: no LLM was called)")
-    return {"messages": [AIMessage(reply)], "candidates": [c for _, c in kept]}
+    note = "(fake mode: no LLM was called)"
+    return {"messages": [AIMessage(format_reply(kept, notes, note))], "candidates": with_reasons(kept),
+            "pick_info": pick_info(kept, notes, note)}
 
 
 def fake_draft(options) -> PlannerDraft:

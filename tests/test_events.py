@@ -16,7 +16,7 @@ from yatra.graph.nodes.planner import fix_step, planner
 from yatra.graph.state import TripState
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import TripRequest, destinations_by_name
-from yatra.tools.destinations import Candidate
+from yatra.tools.destinations import Candidate, PickInfo
 from yatra.tools.transport import search_transport
 
 SHIMLA = destinations_by_name()["shimla"]
@@ -59,10 +59,18 @@ def test_discover_turn_sends_tool_step_reply_and_candidates():
         ("updates", {"router": {"route": "discover"}}),
         ("custom", {"step": "Finding destinations that fit…"}),
         ("custom", {"tool": "search_destinations", "args": {"query": "hills"}}),
-        ("updates", {"discovery": {"messages": [AIMessage("1. Test Hill")], "candidates": [PICK]}}),
+        ("updates", {"discovery": {
+            "messages": [AIMessage("1. Test Hill")],
+            "candidates": [PICK.model_copy(update={"reason": "Cool and quiet."})],
+            "pick_info": PickInfo(note="Relaxed the month.", footnote="* Estimates.", assumptions=["4 days."]),
+        }}),
     ]))
     assert names(events) == ["route", "step", "step", "reply", "candidates"]
-    assert events[-1]["data"][0]["name"] == "Test Hill"
+    data = events[-1]["data"]
+    [pick] = data["picks"]
+    assert (pick["name"], pick["reason"]) == ("Test Hill", "Cool and quiet.")
+    assert pick["cost_text"] == "about ₹8,000 for the group"  # built in Python, as in the reply
+    assert (data["note"], data["footnote"], data["assumptions"]) == ("Relaxed the month.", "* Estimates.", ["4 days."])
 
 
 def test_plan_turn_sends_the_best_attempt_once_at_finalize():

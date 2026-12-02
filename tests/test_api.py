@@ -72,8 +72,10 @@ def test_discover_turn_streams_steps_then_reply_and_picks(client):
     events = chat(client, "hill station in December")
     assert names(events) == ["thread", "step", "route", "step", "step", "reply", "candidates"]
     assert events[0][1].startswith("ravi:")  # a new chat gets an id that names its owner
-    assert [c["name"] for c in events[-1][1]] == ["Shimla", "Mussoorie", "Nainital"]
-    assert all(c["transport_total_inr"] for c in events[-1][1])
+    picks = events[-1][1]["picks"]
+    assert [c["name"] for c in picks] == ["Shimla", "Mussoorie", "Nainital"]
+    assert all(c["transport_total_inr"] and c["cost_text"].startswith("about ₹") and c["reason"] for c in picks)
+    assert events[-1][1]["footnote"].startswith("* Estimates")
 
 
 def test_plan_turn_sends_the_itinerary_after_the_reply(client):

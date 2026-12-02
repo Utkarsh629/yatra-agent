@@ -68,7 +68,7 @@ export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTr
         else if (event === 'reply') {
           answered = true
           updateTurn(turnId, (m) => ({ text: m.text ? `${m.text}\n\n${data}` : data }))
-        } else if (event === 'candidates') updateTurn(turnId, () => ({ candidates: data }))
+        } else if (event === 'candidates') updateTurn(turnId, () => ({ candidates: data.picks })) // + note, footnote, assumptions (used in the design pass)
         else if (event === 'itinerary') {
           updateTurn(turnId, () => ({ plan: data })) // each turn keeps its own plan
           setShownPlanId(turnId) // a new plan replaces the one in the panel

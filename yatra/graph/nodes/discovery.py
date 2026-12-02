@@ -12,8 +12,9 @@ from yatra.graph.state import TripState
 from yatra.llm import get_models
 from yatra.models import TripRequest
 from yatra.progress import report_step
-from yatra.tools.destinations import DEFAULT_DAYS, Candidate, SearchResult, fits_budget, make_search_tool
-from yatra.tools.transport import mode_label
+from yatra.tools.destinations import (
+    DEFAULT_DAYS, Candidate, PickInfo, SearchResult, cost_text, fits_budget, make_search_tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,17 +147,25 @@ def found_places(messages: list[AnyMessage]) -> bool:
     return any(result.candidates for result in search_results(messages))
 
 
-def cost_text(c: Candidate) -> str:
-    ground = c.estimated_ground_cost_inr
-    if c.transport_total_inr is None:
-        return f"about ₹{ground:,} for the group"
-    travel = c.transport_total_inr
-    by = mode_label(c.transport_mode, c.transport_road_km)
-    return f"about ₹{ground:,} stay + ₹{travel:,} by {by} both ways = ₹{ground + travel:,} for the group"
+def pick_info(kept: list[tuple[Pick, Candidate]], assumptions: list[str], note: str | None) -> PickInfo:
+    footnote = None
+    if any(c.transport_total_inr is not None for _, c in kept):
+        footnote = "* Estimates. Stay includes food, local travel and entry fees."
+    elif kept:
+        footnote = "* Estimate for stay, food, local travel and entry fees; trains/flights are extra."
+    # dict.fromkeys drops duplicates but keeps the first-seen order (a set would scramble it).
+    return PickInfo(note=note, footnote=footnote, assumptions=list(dict.fromkeys(assumptions)))
+
+
+def with_reasons(kept: list[tuple[Pick, Candidate]]) -> list[Candidate]:
+    """The picks as saved in state and sent to the UI, each carrying its checked reason."""
+    return [c.model_copy(update={"reason": pick.reason or None}) for pick, c in kept]
 
 
 def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], note: str | None) -> str:
-    lines = [note, ""] if note else []
+    """The terminal/chat text, built from the same pieces the UI gets (pick_info, cost_text)."""
+    info = pick_info(kept, assumptions, note)
+    lines = [info.note, ""] if info.note else []
     if not kept:
         lines.append("None of the destinations I know fit this trip. Try a bigger budget, another month or another type of place.")
     else:
@@ -165,14 +174,10 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
             lines.append(f"{number}. {c.name}, {c.state} ({c.type}): {cost_text(c)}*")
             if pick.reason:  # empty only if the description had no money-free sentence either
                 lines.append(f"   {pick.reason}")
-        if any(c.transport_total_inr is not None for _, c in kept):
-            lines.append("\n* Estimates. Stay includes food, local travel and entry fees.")
-        else:
-            lines.append("\n* Estimate for stay, food, local travel and entry fees; trains/flights are extra.")
-    if assumptions:
+        lines.append(f"\n{info.footnote}")
+    if info.assumptions:
         lines.append("Assumptions:")
-        # dict.fromkeys drops duplicates but keeps the first-seen order (a set would scramble it).
-        lines.extend(f"- {a}" for a in dict.fromkeys(assumptions))
+        lines.extend(f"- {a}" for a in info.assumptions)
     if kept:
         lines.append("\nReply with a number or a name to pick one.")
     return "\n".join(lines)
@@ -204,5 +209,7 @@ def discovery(state: TripState) -> dict:
     kept, search_assumptions = keep_valid_picks(
         result.picks, search_results(conversation), request.month, facts.get("budget_total_inr")
     )
-    reply = format_reply(kept, assumptions + search_assumptions, result.note)
-    return {"messages": [AIMessage(reply)], "candidates": [candidate for _, candidate in kept]}
+    all_assumptions = assumptions + search_assumptions
+    reply = format_reply(kept, all_assumptions, result.note)
+    return {"messages": [AIMessage(reply)], "candidates": with_reasons(kept),
+            "pick_info": pick_info(kept, all_assumptions, result.note)}

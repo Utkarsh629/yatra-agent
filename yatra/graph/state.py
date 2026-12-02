@@ -8,7 +8,7 @@ from langgraph.graph.message import add_messages
 from yatra.critic import Problem
 from yatra.itinerary import Itinerary
 from yatra.models import TripRequest
-from yatra.tools.destinations import Candidate
+from yatra.tools.destinations import Candidate, PickInfo
 from yatra.tools.transport import TransportOption
 
 
@@ -20,6 +20,7 @@ class TripState(TypedDict, total=False):  # total=False: keys may be absent, rea
     route: str  # "clarify" | "discover" | "plan" | "unchanged", set by the router
     asked: list[str]  # details Clarify already asked about; each is asked at most once
     candidates: list[Candidate]  # Discovery's checked picks, best first
+    pick_info: PickInfo  # what Discovery said around those picks (note, footnote, assumptions)
     itinerary: Itinerary | None  # the Planner's plan; None after a failed planning run
     transport_options: list[TransportOption]  # every option the tools returned (the fix step reuses them)
     planned_request: TripRequest | None  # the request the itinerary was built for (the router's no-change guard)

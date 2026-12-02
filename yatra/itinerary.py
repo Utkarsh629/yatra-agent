@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from yatra.models import Destination, Pace, TripRequest
-from yatra.tools.transport import TransportOption, assumed_departure, flights_url, mode_label
+from yatra.tools.transport import Mode, TransportOption, assumed_departure, flights_url, mode_label
 
 logger = logging.getLogger(__name__)
 
@@ -122,11 +122,17 @@ def fare_text(option: TransportOption) -> str:
     return f"₹{option.fare_min_inr:,}–{option.fare_max_inr:,}"
 
 
+class LegLine(BaseModel):
+    kind: Literal["main", "road"]  # the train/flight itself, or the road leg to/from the hub (UI icon)
+    text: str
+
+
 class LegView(BaseModel):
     """One transport leg as the user sees it. lines[0] continues "title: ..." in the terminal, so it
     may start lowercase ("first about 30 km by road..."); the web UI capitalises it with CSS."""
     title: str  # "Getting there by train"
-    lines: list[str]
+    mode: Mode | None  # None when the leg isn't priced
+    lines: list[LegLine]
     source_text: str | None  # where the price comes from; None when the leg isn't priced
     check_url: str | None  # live-price search; built by our code, never by the model
 
@@ -135,28 +141,34 @@ def leg_view(label: str, option: TransportOption | None, back: bool = False) -> 
     """Options are always searched origin -> destination; back=True reads one in reverse (the
     road leg first, then the train or flight from the hub home)."""
     if option is None:
-        return LegView(title=label, lines=["not priced (no data)."], source_text=None, check_url=None)
+        return LegView(title=label, mode=None, lines=[LegLine(kind="main", text="not priced (no data).")],
+                       source_text=None, check_url=None)
     travel_class = f", {option.travel_class}" if option.travel_class else ""
     departs = f", departs {option.slot or assumed_departure(option)}"
     route = f"from {option.to_hub} to {option.from_city}" if back else f"to {option.to_hub}"
     main = (f"{option.name}{travel_class}{departs}, about {option.hours:g} h {route}, "
             f"{fare_text(option)} per person (estimated).")
     road = option.last_mile
+    main_line = LegLine(kind="main", text=main)
     if road is None:
-        lines = [main]
+        lines = [main_line]
     else:
         road_text = f"about {road.km} km by road (~{road.hours:g} h, ₹{road.fare_per_person_inr:,} per person, estimated)"
-        lines = [f"first {road_text} to {option.to_hub}.", f"Then {main}"] if back else [main, f"Then {road_text}."]
+        if back:
+            lines = [LegLine(kind="road", text=f"first {road_text} to {option.to_hub}."),
+                     main_line.model_copy(update={"text": f"Then {main}"})]
+        else:
+            lines = [main_line, LegLine(kind="road", text=f"Then {road_text}.")]
     # The flights link searches origin -> destination; the IRCTC link has no direction.
     url = flights_url(option.to_hub, option.from_city) if back and option.mode == "flight" else option.check_live_url
-    return LegView(title=f"{label} by {mode_label(option.mode, road.km if road else None)}", lines=lines,
+    return LegView(title=f"{label} by {mode_label(option.mode, road.km if road else None)}", mode=option.mode, lines=lines,
                    source_text=SOURCE_TEXT[option.source], check_url=url)
 
 
 def leg_text(label: str, option: TransportOption | None, back: bool = False) -> list[str]:
     """The terminal form of leg_view: "Title: first line", then indented lines and the live-price link."""
     view = leg_view(label, option, back)
-    lines = [f"{view.title}: {view.lines[0]}"] + [f"  {line}" for line in view.lines[1:]]
+    lines = [f"{view.title}: {view.lines[0].text}"] + [f"  {line.text}" for line in view.lines[1:]]
     if view.check_url:
         lines.append(f"  Check live prices: {view.check_url}")
     return lines
