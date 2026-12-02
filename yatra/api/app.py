@@ -13,6 +13,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import AfterValidator, BaseModel, Field
 
 from yatra.api.auth import current_user, make_token, normalize_name
+from yatra.api.trips import MemoryTrips, PostgresTrips
 from yatra.api.usage import MemoryUsage, PostgresUsage, counts_toward_limit
 from yatra.config import flag, require, setup_logging
 from yatra.events import turn_events
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("FAKE_GRAPH=true: canned replies, no LLM calls, no database; usage counted in memory")
         app.state.graph = build_fake_graph()
         app.state.usage = MemoryUsage()
+        app.state.trips = MemoryTrips()
         yield
     else:
         from psycopg_pool import ConnectionPool
@@ -43,6 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                             check=ConnectionPool.check_connection) as pool:
             app.state.graph = build_graph(pooled_checkpointer(pool))
             app.state.usage = PostgresUsage(pool)
+            app.state.trips = PostgresTrips(pool)
             yield
 
 
@@ -113,4 +116,34 @@ def chat(body: ChatIn, request: Request, thread_id: Annotated[str, Depends(owned
                 request.app.state.usage.add_run(user)
             except Exception:  # a counting failure must not kill a plan the user is waiting for
                 logger.warning("Could not count a run for %s", user, exc_info=True)
+        if item["event"] == "itinerary":
+            # Saved before it is sent: if the browser disconnects at the yield, the trip is still kept.
+            save_trip(request, user, thread_id, item["data"])
         yield ServerSentEvent(data=item["data"], event=item["event"])
+
+
+def save_trip(request: Request, user: str, thread_id: str, plan: dict) -> None:
+    """One trip per chat: a re-plan replaces it. A failed save is logged; the user still gets the plan."""
+    try:
+        state = request.app.state
+        values = state.graph.get_state({"configurable": {"thread_id": thread_id}}).values
+        trip_request = values.get("request")  # set by intake earlier in the turn, so already checkpointed
+        state.trips.save(user, thread_id, plan, trip_request.model_dump(mode="json") if trip_request else None)
+    except Exception:
+        logger.warning("Could not save the trip for %s", user, exc_info=True)
+
+
+@app.get("/api/trips")
+def list_trips(request: Request, user: Annotated[str, Depends(current_user)]) -> list[dict]:
+    """This name's saved trips, newest first (at most 50)."""
+    return request.app.state.trips.list(user)
+
+
+@app.get("/api/trips/{trip_id}")
+def get_trip(trip_id: uuid.UUID, request: Request, user: Annotated[str, Depends(current_user)]) -> dict:
+    """One saved trip: {id, thread_id, created_at, plan}; plan has the itinerary event's shape.
+    thread_id lets the UI continue the chat. Someone else's trip is a 404, the same as a missing one."""
+    trip = request.app.state.trips.get(user, trip_id)
+    if trip is None:
+        raise HTTPException(404, "Trip not found")
+    return trip

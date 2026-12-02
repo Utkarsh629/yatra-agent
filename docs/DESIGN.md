@@ -165,8 +165,10 @@ CREATE TABLE trips (
   id UUID PRIMARY KEY,
   user_name TEXT, thread_id TEXT,
   request JSONB, itinerary JSONB,
-  created_at TIMESTAMPTZ DEFAULT now()
+  problems JSONB,                          -- the Critic's open items, as streamed
+  created_at TIMESTAMPTZ DEFAULT now()     -- first saved; a re-plan keeps it
 );
+CREATE UNIQUE INDEX trips_thread_id ON trips (thread_id);  -- one trip per chat
 
 CREATE TABLE usage (
   user_name TEXT, day DATE,  -- day = the IST date
@@ -213,8 +215,8 @@ Discovery query: hard filters in SQL (type, budget, month) + `ORDER BY embedding
 | --- | --- | --- |
 | POST | /api/session | `{code, name}` → `{token, name}`; wrong code → 401, bad name → 422 |
 | POST | /api/chat | `{message, thread_id?}` with `Authorization: Bearer <token>`; streams steps + final reply via SSE. No/bad/expired token → 401; another name's thread → 403; daily limit reached → 429 |
-| GET | /api/trips | List the user's saved trips |
-| GET | /api/trips/{id} | One saved itinerary |
+| GET | /api/trips | The user's saved trips, newest first, max 50: `[{id, destination, days, created_at}]` |
+| GET | /api/trips/{id} | `{id, thread_id, created_at, plan}`; `plan` has the `itinerary` event's shape, `thread_id` continues the chat. Missing or another name's → 404; not a UUID → 422 |
 | GET | /api/health | Used by the UI to detect and wake a sleeping backend |
 
 Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI ≥ 0.135; no sse-starlette). `/api/chat` is a sync `def` generator: the graph is synchronous and FastAPI runs a sync generator in a worker thread, so no async rewrite. The first event is `thread` (the chat's id; a new chat gets one). SSE event types (built by `yatra/events.py`, shared with the terminal chat): `step` ("Searching trains Bengaluru → Mysuru…"), `route` (the router's decision), `reply` (the AI message text; every turn ends with one, a clarifying question included), `candidates` (Discovery's checked picks), `itinerary` (the plan finalize showed: itinerary, open problems, unfixable flag, cost text from Python), `error`. Events come from this turn's node updates (`stream_mode=["updates", "custom"]`), never the saved state, which still holds the last turn's picks and plan. Steps are sent while the work happens, through LangGraph's stream writer (`yatra/progress.py`, a no-op outside a graph run): each slow node (Discovery, Planner, Critic, planner_fix) reports one as it starts ("Planning your trip to Shimla…", "Fixing: day 2 is too packed…"), and `run_tool_call` reports each tool call. A first `step` is sent at once.
@@ -234,6 +236,7 @@ Built on FastAPI's own SSE support (`fastapi.sse.EventSourceResponse`, FastAPI �
 - Names are normalized (trimmed, lowercased, inner spaces squeezed) and limited to 1–30 of `a-z 0-9 space . _ -`. No `:`, because thread ids use it.
 - Chats belong to names: the server mints new thread ids as `"{name}:{uuid}"` and rejects (403) a thread id that doesn't start with the token's `"{name}:"`. The check runs in a dependency, before the stream starts, so it can still send a status code.
 - Known limit: names are self-chosen, so anyone with the code can pick a new name (and get a fresh daily allowance) or use a friend's name. Fine for 5 friends who share the code privately.
+- Saved trips (F10, `yatra/api/trips.py`): **one trip per chat**. The API saves the trip when the chat loop sees an `itinerary` event (only sent after finalize ran), before sending it, so a disconnect can't lose it. It stores the event's itinerary and problems JSON plus the `TripRequest` from the saved state, upserted on `thread_id`: a re-plan in the same chat replaces the trip, **even a re-plan to a different destination**, keeping its id and `created_at`. The upsert's `DO UPDATE … WHERE trips.user_name = EXCLUDED.user_name` is a database-level ownership guard (a blocked save is logged). Reading a trip rebuilds the event with `itinerary_event()`, so a saved trip has the same shape as a live one and cost text still comes from Python. A failed save is logged and the turn goes on. The graph knows nothing about users; the terminal chat saves nothing. Opening a saved trip shows its itinerary; new messages continue its thread (no history endpoint, so old messages aren't shown). `MemoryTrips` stands in for `FAKE_GRAPH` mode.
 - Daily limit (`yatra/api/usage.py`): `DAILY_AGENT_RUNS` (default 20) Discovery and Planner runs per name per IST day; Clarify and the no-change reply don't count. The day is the IST date, computed in Python and passed to SQL. A run is counted when the turn's `route` event says `discover` or `plan`, with one `INSERT … ON CONFLICT DO UPDATE SET plans = usage.plans + 1`; a failed count is logged and the turn goes on. The `plans` column keeps its name (no migration) and holds agent runs.
 - The check runs in a dependency before the stream starts: at the limit, `/api/chat` answers 429 ("Daily limit of N plans reached…", N from the setting). The route isn't known before intake runs, so at the limit **every** turn gets the 429, a clarifying one included; that also saves the intake LLM call.
 - Known limit: check and count are separate steps, so two turns sent at once at limit − 1 can both run (the UI sends one turn at a time).

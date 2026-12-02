@@ -25,8 +25,11 @@ CREATE TABLE IF NOT EXISTS trips (
   id UUID PRIMARY KEY,
   user_name TEXT, thread_id TEXT,
   request JSONB, itinerary JSONB,
-  created_at TIMESTAMPTZ DEFAULT now()
+  created_at TIMESTAMPTZ DEFAULT now()   -- when the chat's trip was first saved; a re-plan keeps it
 );
+-- Added on Day 3 (saved trips): one trip per chat, upserted on thread_id; problems = the Critic's open items.
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS problems JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS trips_thread_id ON trips (thread_id);
 
 CREATE TABLE IF NOT EXISTS usage (
   user_name TEXT, day DATE,  -- day = the IST date

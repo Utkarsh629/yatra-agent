@@ -152,3 +152,25 @@ def test_daily_limit_counts_agent_runs_only(client):
     assert response.status_code == 429  # every turn refused at the limit, even a clarifying one
     assert "Daily limit of 2 plans" in response.json()["detail"]
     assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other names unaffected
+
+
+def test_a_plan_is_saved_and_a_replan_replaces_it(client):
+    headers = login(client)
+    plan_events = chat(client, "plan it")
+    thread_id, streamed = plan_events[0][1], plan_events[-1][1]
+    chat(client, "plan it", thread_id)  # re-plan in the same chat
+    chat(client, "ask me")  # a new chat with no plan saves nothing
+    [trip] = client.get("/api/trips", headers=headers).json()
+    assert trip["destination"] == "Shimla"
+    saved = client.get(f"/api/trips/{trip['id']}", headers=headers).json()
+    assert saved["thread_id"] == thread_id
+    assert saved["plan"] == streamed  # same shape as the live itinerary event
+
+
+def test_trips_are_private(client):
+    chat(client, "plan it", name="Priya")
+    trip_id = client.get("/api/trips", headers=login(client, "Priya")).json()[0]["id"]
+    assert client.get("/api/trips", headers=login(client, "Ravi")).json() == []
+    assert client.get(f"/api/trips/{trip_id}", headers=login(client, "Ravi")).status_code == 404
+    assert client.get(f"/api/trips/{trip_id}").status_code == 401
+    assert client.get("/api/trips/not-a-uuid", headers=login(client)).status_code == 422
