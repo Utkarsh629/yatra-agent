@@ -3,6 +3,7 @@ import logging
 import pytest
 from langchain_core.exceptions import ModelRateLimitError, OutputParserException
 from langchain_core.runnables import RunnableLambda
+from langchain_google_genai.chat_models import GoogleAPIError, GoogleInvalidRequestError
 
 from tests.conftest import FakeLLM, groq_bad_request
 from yatra import llm as llm_module
@@ -38,6 +39,11 @@ def test_gemini_first_then_groq(fake_keys, monkeypatch):
     models = get_models("flash")
     assert list(models) == ["gemini", "groq"]
     assert models["gemini"].max_retries == 2
+
+
+def test_llm_provider_groq_first_falls_back_to_gemini(fake_keys, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq-first")
+    assert list(get_models("flash")) == ["groq", "gemini"]
 
 
 def test_llm_provider_groq_skips_gemini(fake_keys, monkeypatch):
@@ -112,3 +118,25 @@ def test_log_failure_is_one_line_with_traceback_only_at_debug(caplog, error, sho
     assert warning.levelname == "WARNING" and warning.exc_info is None
     assert warning.getMessage() == f"Review failed {shown}"
     assert debug.levelname == "DEBUG" and debug.exc_info is not None
+
+
+# The classes langchain-google-genai really raises: ServerError (5xx) -> GoogleAPIError, 400 -> GoogleInvalidRequestError.
+GEMINI_503 = GoogleAPIError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}})
+GEMINI_400 = GoogleInvalidRequestError("400 FAILED_PRECONDITION: User location is not supported")
+
+
+def test_gemini_503_falls_back_to_groq(monkeypatch):
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "gemini": fail(GEMINI_503), "groq": RunnableLambda(lambda prompt: "from groq"),
+    })
+    assert get_llm("lite").invoke("hi") == "from groq"
+
+
+def test_gemini_400_does_not_fall_back(monkeypatch):
+    groq_calls = []
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "gemini": fail(GEMINI_400), "groq": RunnableLambda(lambda prompt: groq_calls.append(prompt)),
+    })
+    with pytest.raises(GoogleInvalidRequestError):
+        get_llm("lite").invoke("hi")
+    assert groq_calls == []  # a bad request is our bug: a fallback would hide it

@@ -225,6 +225,20 @@ def test_daily_limit_counts_agent_runs_only(client):
     assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other users unaffected
 
 
+class FailingGraph:
+    """Routes to plan, then the Planner's provider fails: what a turn with every provider down looks like."""
+    def stream(self, *args, **kwargs):
+        yield "updates", {"router": {"route": "plan"}}
+        raise RuntimeError("503 UNAVAILABLE from the last provider")
+
+
+def test_a_failed_turn_is_not_counted(client):
+    client.app.state.graph = FailingGraph()
+    events = chat(client, "plan it")
+    assert names(events)[-2:] == ["route", "error"]
+    assert client.app.state.usage.runs_today(user_id(client, "Ravi")) == 0
+
+
 def test_a_plan_is_saved_and_a_replan_replaces_it(client):
     headers = login(client)
     plan_events = chat(client, "plan it")

@@ -7,7 +7,7 @@ from typing import Literal
 
 import groq
 from langchain_core.exceptions import (
-    ModelConnectionError, ModelRateLimitError, ModelTimeoutError, OutputParserException,
+    ModelAPIError, ModelConnectionError, ModelRateLimitError, ModelTimeoutError, OutputParserException,
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
@@ -25,11 +25,12 @@ EMBED_DIM = 768  # must match vector(768) in sql/schema.sql
 CACHE_PATH = ".llm_cache.db"  # gitignored
 
 MODEL_SETTINGS = {"flash": "GEMINI_FLASH_MODEL", "lite": "GEMINI_LITE_MODEL"}
-PROVIDERS = ("gemini", "groq")
+PROVIDERS = ("gemini", "groq", "groq-first")  # see get_models
 
-# Errors that mean "this provider is unavailable right now": try the next one. Anything else
-# (bad key, bad request) is a bug in our setup and should surface, not be hidden by a fallback.
-FALLBACK_ERRORS = (ModelRateLimitError, ModelConnectionError, ModelTimeoutError)
+# Errors that mean "this provider is unavailable right now": try the next one. Rate limit (429), server
+# error (5xx, e.g. Gemini's 503 UNAVAILABLE "high demand"), connection, timeout. Any other 4xx (bad key,
+# bad request) is a bug in our setup and should surface, not be hidden by a fallback.
+FALLBACK_ERRORS = (ModelRateLimitError, ModelAPIError, ModelConnectionError, ModelTimeoutError)
 # Total attempts on Gemini before falling back. Once the daily quota is gone every retry is another
 # 429, so retrying long only delays the switch to Groq.
 GEMINI_RETRIES = 2
@@ -43,7 +44,8 @@ def _response_cache() -> SQLiteChatCache:
 def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
     """The models to try, in order, keyed by provider name (dicts keep insertion order).
     Flash for the agents, Flash-Lite for simple single calls. Groq has one model for both kinds.
-    LLM_PROVIDER=groq skips Gemini entirely, e.g. to run integration tests without its quota."""
+    LLM_PROVIDER: gemini (default) = Gemini, then Groq; groq-first = Groq, then Gemini (production:
+    Gemini's free tier is ~20 Flash requests a day); groq = Groq only, e.g. integration tests without Gemini quota."""
     provider = os.getenv("LLM_PROVIDER", "gemini")
     if provider not in PROVIDERS:
         raise RuntimeError(f"LLM_PROVIDER must be one of {PROVIDERS}, got {provider!r}.")
@@ -68,6 +70,8 @@ def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
     gemini = ChatGoogleGenerativeAI(
         model=require(MODEL_SETTINGS[kind]), max_retries=GEMINI_RETRIES, cache=response_cache,
     )
+    if provider == "groq-first":
+        return {"groq": groq, "gemini": gemini}
     return {"gemini": gemini, "groq": groq}
 
 

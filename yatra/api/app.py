@@ -177,18 +177,31 @@ def chat(body: ChatIn, request: Request, thread_id: Annotated[str, Depends(owned
          user: Annotated[User, Depends(within_limit)]) -> Iterable[ServerSentEvent]:
     yield ServerSentEvent(data=thread_id, event="thread")  # first, so a new chat learns its id
     config = {"configurable": {"thread_id": thread_id}}
-    for item in turn_events(request.app.state.graph, config, body.message):
-        if item["event"] == "route" and counts_toward_limit(item["data"]):
-            # shortcut: check and add are separate, so two turns sent at once at limit-1 both run;
-            # the UI allows one turn at a time. Upgrade to one atomic "add if under limit" if that matters.
-            try:
-                request.app.state.usage.add_run(user.id)
-            except Exception:  # a counting failure must not kill a plan the user is waiting for
-                logger.warning("Could not count a run for user %s", user.id, exc_info=True)
-        if item["event"] == "itinerary":
-            # Saved before it is sent: if the browser disconnects at the yield, the trip is still kept.
-            save_trip(request, user.id, thread_id, item["data"])
-        yield ServerSentEvent(data=item["data"], event=item["event"])
+    counts, failed = False, False
+    try:
+        for item in turn_events(request.app.state.graph, config, body.message):
+            if item["event"] == "route":
+                counts = counts_toward_limit(item["data"])
+            if item["event"] == "error":
+                failed = True
+            if item["event"] == "itinerary":
+                # Saved before it is sent: if the browser disconnects at the yield, the trip is still kept.
+                save_trip(request, user.id, thread_id, item["data"])
+            yield ServerSentEvent(data=item["data"], event=item["event"])
+    finally:  # also runs when the browser disconnects: a turn the user walked away from still counts
+        if counts and not failed:  # a failed turn (e.g. every provider down) isn't the user's fault
+            count_run(request, user.id)
+
+
+def count_run(request: Request, user_id: int) -> None:
+    """Counted when the turn ends, so a failed turn costs nothing.
+    shortcut: the limit check (before the turn) and this add are 30-45 s apart, so two turns started
+    at once at limit-1 (two tabs) both run; the UI sends one turn at a time. Upgrade to one atomic
+    "add if under limit" at the start, refunded on failure, if that matters."""
+    try:
+        request.app.state.usage.add_run(user_id)
+    except Exception:  # a counting failure must not break the turn the user just got
+        logger.warning("Could not count a run for user %s", user_id, exc_info=True)
 
 
 def save_trip(request: Request, user_id: int, thread_id: str, plan: dict) -> None:

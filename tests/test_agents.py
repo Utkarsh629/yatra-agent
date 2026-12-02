@@ -4,6 +4,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
 from tests.conftest import FakeLLM
+from tests.test_llm import GEMINI_400, GEMINI_503
 from yatra.agents import run_tool_agent, run_with_fallback
 
 
@@ -166,3 +167,28 @@ def test_planner_enough_needs_a_successful_result_from_every_tool():
     assert not enough([trains])
     assert not enough([trains, failed_flights])  # an error answer doesn't count: the model may retry
     assert enough([trains, failed_flights, flights])
+
+
+def test_fallback_restarts_on_gemini_503():
+    seen = []
+
+    def run(provider, llm):
+        seen.append(provider)
+        if provider == "gemini":
+            raise GEMINI_503
+        return "done on groq"
+
+    assert run_with_fallback({"gemini": None, "groq": None}, run) == "done on groq"
+    assert seen == ["gemini", "groq"]
+
+
+def test_fallback_surfaces_gemini_400_at_once():
+    seen = []
+
+    def run(provider, llm):
+        seen.append(provider)
+        raise GEMINI_400
+
+    with pytest.raises(type(GEMINI_400)):
+        run_with_fallback({"gemini": None, "groq": None}, run)
+    assert seen == ["gemini"]
