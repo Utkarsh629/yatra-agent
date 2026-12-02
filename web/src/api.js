@@ -7,15 +7,22 @@ import { readEvents } from './sse.js'
 const BASE = import.meta.env.VITE_API_URL ?? ''
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, detail = null) {
     super(message)
     this.status = status // 0 = the server couldn't be reached
+    this.code = detail?.code ?? null // set by our structured errors, e.g. "not_invited", "access_removed"
+    this.detail = detail // the whole structured detail, e.g. { code, message, requested }
   }
 }
 
-// FastAPI's `detail` is a string for our own errors, or a list of field errors for a 422.
+// The session can't continue: the token expired (401) or the user's access was removed (403).
+export const endsSession = (error) => error instanceof ApiError && (error.status === 401 || error.code === 'access_removed')
+
+// FastAPI's `detail` is a string for most errors, a list of field errors for a 422, or our own
+// { code, message, ... } object for the invite-only answers.
 function detailText(detail) {
   if (typeof detail === 'string') return detail
+  if (detail?.message) return detail.message
   if (Array.isArray(detail) && detail.length > 0) {
     // Pydantic prefixes a validator's message with "Value error, "; the rest is our sentence.
     return String(detail[0].msg ?? '').replace(/^Value error, /, '')
@@ -43,7 +50,9 @@ async function send(path, { token, body, signal } = {}) {
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null) // an error page from a proxy may not be JSON
-    throw new ApiError(response.status, detailText(data?.detail) || `Request failed (${response.status})`)
+    const detail = data?.detail
+    const structured = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : null
+    throw new ApiError(response.status, detailText(detail) || `Request failed (${response.status})`, structured)
   }
   return response
 }
@@ -54,7 +63,16 @@ export async function request(path, options) {
 
 export const health = (signal) => request('/api/health', { signal })
 
-export const login = (code, name) => request('/api/session', { body: { code, name } })
+export const getConfig = () => request('/api/config') // { google_client_id, dev_login }
+
+// credential: the ID token Google's button hands us. Our answer: { token, user: { name, email, role } }.
+export const googleSignIn = (credential) => request('/api/session/google', { body: { credential } })
+
+// The same Google ID token, so nobody can request access in someone else's name.
+export const requestAccess = (credential) => request('/api/access-request', { body: { credential } })
+
+// FAKE_GRAPH mode only (the server answers 404 otherwise): sign in as an invited email, no Google.
+export const devSignIn = (email) => request('/api/session/dev', { body: { email } })
 
 // One chat turn. Errors before the stream starts (401, 403, 422, 429) throw here; after that,
 // events arrive one by one: thread, step, route, reply, candidates, itinerary, error.

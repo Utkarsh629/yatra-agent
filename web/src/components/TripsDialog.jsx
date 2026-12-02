@@ -1,6 +1,6 @@
 import { MapPin } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, getTrip, listTrips } from '../api.js'
+import { endsSession, getTrip, listTrips } from '../api.js'
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -29,14 +29,14 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
       .then((list) => { if (!cancelled) setTrips(list) })
       .catch((err) => {
         if (cancelled) return
-        if (err instanceof ApiError && err.status === 401) onUnauthorized()
+        if (endsSession(err)) onUnauthorized(err)
         else setError(err.message)
       })
     return () => { cancelled = true }
   }, [token, attempt, onUnauthorized])
 
   function fail(err) {
-    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    if (endsSession(err)) onUnauthorized(err)
     else setError(err.message)
   }
 

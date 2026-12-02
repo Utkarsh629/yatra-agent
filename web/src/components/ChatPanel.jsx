@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, streamChat } from '../api.js'
+import { ApiError, endsSession, streamChat } from '../api.js'
 import Composer from './Composer.jsx'
 import ItineraryPanel from './ItineraryPanel.jsx'
 import MessageList from './MessageList.jsx'
@@ -82,8 +82,8 @@ export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTr
       if (!answered) updateTurn(turnId, () => ({ text: DROPPED, error: true })) // the stream just ended
     } catch (error) {
       if (error.name === 'AbortError') return // we cancelled it; this chat is going away
-      if (error instanceof ApiError && error.status === 401) {
-        onUnauthorized() // expired or invalid token: back to sign-in
+      if (endsSession(error)) {
+        onUnauthorized(error) // expired token or access removed: back to sign-in
         return
       }
       let text = error instanceof ApiError && error.status !== 0 ? error.message : DROPPED

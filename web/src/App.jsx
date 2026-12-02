@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import ChatPanel from './components/ChatPanel.jsx'
-import LoginForm from './components/LoginForm.jsx'
+import GoogleSignIn from './components/GoogleSignIn.jsx'
 import SampleTrip from './components/SampleTrip.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
@@ -27,19 +27,23 @@ export default function App() {
   const [openedTrip, setOpenedTrip] = useState(null) // a saved trip the current chat continues
   const [tripsOpen, setTripsOpen] = useState(false)
   const [showSample, setShowSample] = useState(false) // signed out only
+  const [notice, setNotice] = useState('') // why the last session ended, shown on the sign-in page
 
-  function signIn(newSession) {
+  function signIn(newSession) { // { token, name, email, role }
     localStorage.setItem(SESSION_KEY, JSON.stringify(newSession))
     setSession(newSession)
+    setNotice('')
   }
 
-  // Also the 401 handler of ChatPanel and TripsDialog: an expired or invalid token means sign in again.
-  // useCallback keeps the same function between renders, so effects that depend on it don't re-run.
-  const signOut = useCallback(() => {
+  // Log out, and also ChatPanel's and TripsDialog's handler when a call ends the session (endsSession):
+  // error is the ApiError then. Removed access says so on the sign-in page; an expired token just asks
+  // to sign in again. useCallback keeps the same function between renders, so effects using it don't re-run.
+  const signOut = useCallback((error = null) => {
     localStorage.removeItem(SESSION_KEY)
     setSession(null)
     setTripsOpen(false)
     setOpenedTrip(null)
+    setNotice(error?.code === 'access_removed' ? error.message : error ? 'Your session ended. Please sign in again.' : '')
   }, [])
 
   function newChat(trip = null) {
@@ -72,10 +76,10 @@ export default function App() {
           </p>
           <div className="mt-8 rounded-md border border-line bg-raised p-6">
             <h2 className="mb-4 text-lg font-medium">Sign in</h2>
-            <LoginForm onLogin={signIn} />
+            <GoogleSignIn onSignIn={signIn} notice={notice} />
           </div>
           <p className="mt-6 text-center text-sm text-muted">
-            No code?{' '}
+            No invite yet?{' '}
             <button type="button" onClick={() => setShowSample(true)}
               className="rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               View a sample trip
@@ -97,7 +101,7 @@ export default function App() {
           </p>
           <button type="button" onClick={() => setTripsOpen(true)} className={quietButton}>My trips</button>
           <button type="button" onClick={() => newChat()} className={quietButton}>New chat</button>
-          <button type="button" onClick={signOut} className={quietButton}>Log out</button>
+          <button type="button" onClick={() => signOut()} className={quietButton}>Log out</button>
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 pt-6">
