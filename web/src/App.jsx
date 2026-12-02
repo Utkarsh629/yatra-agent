@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import ChatPanel from './components/ChatPanel.jsx'
 import LoginForm from './components/LoginForm.jsx'
+import SampleTrip from './components/SampleTrip.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
+import TripsDialog from './components/TripsDialog.jsx'
 
 const SESSION_KEY = 'yatra.session'
 
@@ -21,21 +23,40 @@ export default function App() {
   const [session, setSession] = useState(loadSession)
   // Changing a component's `key` makes React build a fresh one: "New chat" = an empty ChatPanel.
   const [chatKey, setChatKey] = useState(0)
+  const [openedTrip, setOpenedTrip] = useState(null) // a saved trip the current chat continues
+  const [tripsOpen, setTripsOpen] = useState(false)
+  const [showSample, setShowSample] = useState(false) // signed out only
 
   function signIn(newSession) {
     localStorage.setItem(SESSION_KEY, JSON.stringify(newSession))
     setSession(newSession)
   }
 
-  // Also ChatPanel's 401 handler: an expired or invalid token means sign in again.
-  function signOut() {
+  // Also the 401 handler of ChatPanel and TripsDialog: an expired or invalid token means sign in again.
+  // useCallback keeps the same function between renders, so effects that depend on it don't re-run.
+  const signOut = useCallback(() => {
     localStorage.removeItem(SESSION_KEY)
     setSession(null)
+    setTripsOpen(false)
+    setOpenedTrip(null)
+  }, [])
+
+  function newChat(trip = null) {
+    setOpenedTrip(trip)
+    setChatKey((k) => k + 1) // a new key = a fresh ChatPanel, seeded from the trip if there is one
   }
 
   const quietButton =
     'rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised ' +
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+
+  if (!session && showSample) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-8">
+        <SampleTrip onBack={() => setShowSample(false)} />
+      </main>
+    )
+  }
 
   if (!session) {
     return (
@@ -51,6 +72,13 @@ export default function App() {
             <h2 className="mb-4 text-lg font-medium">Sign in</h2>
             <LoginForm onLogin={signIn} />
           </div>
+          <p className="mt-6 text-center text-sm text-muted">
+            No code?{' '}
+            <button type="button" onClick={() => setShowSample(true)}
+              className="rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+              View a sample trip
+            </button>
+          </p>
         </main>
       </div>
     )
@@ -60,18 +88,24 @@ export default function App() {
     <div className="min-h-dvh">
       <ServerBanner />
       <header className="border-b border-line">
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:gap-3">
           <h1 className="text-xl font-semibold tracking-tight">Yatra</h1>
           <p className="mr-auto truncate text-sm text-muted">
             <span className="sr-only">Signed in as </span>{session.name}
           </p>
-          <button type="button" onClick={() => setChatKey((k) => k + 1)} className={quietButton}>New chat</button>
+          <button type="button" onClick={() => setTripsOpen(true)} className={quietButton}>My trips</button>
+          <button type="button" onClick={() => newChat()} className={quietButton}>New chat</button>
           <button type="button" onClick={signOut} className={quietButton}>Log out</button>
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 pt-6">
-        <ChatPanel key={chatKey} token={session.token} onUnauthorized={signOut} />
+        <ChatPanel key={chatKey} token={session.token} initialTrip={openedTrip}
+          onUnauthorized={signOut} onOpenTrips={() => setTripsOpen(true)} />
       </main>
+      {tripsOpen && (
+        <TripsDialog token={session.token} onClose={() => setTripsOpen(false)} onUnauthorized={signOut}
+          onOpenTrip={(trip) => { setTripsOpen(false); newChat(trip) }} />
+      )}
     </div>
   )
 }

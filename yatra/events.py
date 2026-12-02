@@ -57,6 +57,15 @@ def itinerary_event(itinerary: Itinerary, problems: list[Problem]) -> Event:
     })
 
 
+def plan_from_state(values: dict) -> dict:
+    """A thread's finished plan as itinerary event data (used to export the sample trip).
+    Raises ValueError when the thread has no plan, so a sample is never made from nothing."""
+    itinerary = values.get("best_itinerary")
+    if itinerary is None:
+        raise ValueError("This thread has no finished plan. Finish a plan in the chat first.")
+    return itinerary_event(itinerary, values.get("best_critique", []))["data"]
+
+
 def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
     """Map graph.stream(stream_mode=["updates", "custom"]) chunks to events. Steps come from "custom"
     (sent while a node runs); results come from "updates" (sent when it ends). Only this turn's

@@ -62,3 +62,8 @@ export async function streamChat({ token, message, threadId, signal }) {
   const response = await send('/api/chat', { token, signal, body: { message, thread_id: threadId } })
   return readEvents(response)
 }
+
+export const listTrips = (token) => request('/api/trips', { token })
+
+// encodeURIComponent: the id goes into the URL path; it should be a UUID, but never trust that.
+export const getTrip = (token, id) => request(`/api/trips/${encodeURIComponent(id)}`, { token })

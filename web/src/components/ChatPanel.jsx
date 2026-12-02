@@ -11,17 +11,29 @@ const EXAMPLES = [
   'Goa jaana hai 4 din, budget 30k, 2 log, Mumbai se',
 ]
 
+// An opened saved trip starts the chat with a note and its plan; the server thread carries the rest.
+function seedMessages(trip) {
+  if (!trip) return []
+  const saved = new Date(trip.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  return [
+    { id: 'opened-note', role: 'assistant', steps: [], info: true,
+      text: `Opened your saved trip from ${saved}. Earlier messages aren't shown; anything you send continues this chat.` },
+    { id: trip.id, role: 'assistant', text: '', steps: [], plan: trip.plan },
+  ]
+}
+
 // Owns one chat: its messages, its server thread id, the turn in progress, and which plan is shown.
 // Wide screens (lg) show the chat and the plan side by side; narrow ones switch between them.
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
-export default function ChatPanel({ token, onUnauthorized }) {
-  const [messages, setMessages] = useState([])
+export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTrips }) {
+  // useState(() => ...) runs once: an opened trip seeds the chat only when the panel is created.
+  const [messages, setMessages] = useState(() => seedMessages(initialTrip))
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
-  const [shownPlanId, setShownPlanId] = useState(null) // the turn whose plan the panel shows
-  const [view, setView] = useState('chat') // narrow screens only: 'chat' or 'plan'
+  const [shownPlanId, setShownPlanId] = useState(initialTrip?.id ?? null) // the turn whose plan the panel shows
+  const [view, setView] = useState(initialTrip ? 'plan' : 'chat') // narrow screens only: 'chat' or 'plan'
   // Refs hold values that must not trigger a re-render: the thread id is only read when sending.
-  const threadId = useRef(null)
+  const threadId = useRef(initialTrip?.thread_id ?? null) // an opened trip continues its own chat
   const controller = useRef(null)
   const inputRef = useRef(null)
   const planHeadingRef = useRef(null)
@@ -109,6 +121,11 @@ export default function ChatPanel({ token, onUnauthorized }) {
     if (!streaming) inputRef.current?.focus()
   }, [streaming])
 
+  // An opened trip lands focus on its plan instead (this effect runs after the one above).
+  useEffect(() => {
+    if (initialTrip) planHeadingRef.current?.focus()
+  }, [initialTrip])
+
   return (
     // Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
     // keeps streaming and the draft survives while the plan is open.
@@ -133,6 +150,13 @@ export default function ChatPanel({ token, onUnauthorized }) {
                 </li>
               ))}
             </ul>
+            <p className="pt-2 text-sm text-muted">
+              Or{' '}
+              <button type="button" onClick={onOpenTrips}
+                className="rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                open a saved trip
+              </button>
+            </p>
           </section>
         ) : (
           <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}

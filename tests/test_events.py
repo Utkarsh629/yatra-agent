@@ -2,13 +2,15 @@
 
 from typing import TypedDict
 
+import pytest
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.graph import START, StateGraph
 
 from yatra.agents import run_tool_call
 from yatra.critic import fail, warn
-from yatra.events import to_events, tool_step, turn_events
+from yatra.events import itinerary_event, plan_from_state, to_events, tool_step, turn_events
 from yatra.graph.nodes import planner as planner_module
 from yatra.graph.nodes.planner import fix_step, planner
 from yatra.graph.state import TripState
@@ -149,3 +151,15 @@ def test_node_start_step_arrives_before_its_tool_steps(fake_llm):
                           stream_mode=["updates", "custom"])
     steps = [e["data"] for e in to_events(chunks) if e["event"] == "step"]
     assert steps == ["Planning your trip to Shimla…", "Searching trains Delhi → Shimla…"]
+
+
+def test_plan_from_state_builds_the_event_data():
+    problem = warn("timing", "Day 1 starts soon after arrival.")
+    data = plan_from_state({"best_itinerary": PLAN, "best_critique": [problem]})
+    assert data == itinerary_event(PLAN, [problem])["data"]
+    assert data["itinerary"]["destination"] == "Shimla"
+
+
+def test_plan_from_state_refuses_a_thread_without_a_plan():
+    with pytest.raises(ValueError, match="no finished plan"):
+        plan_from_state({"candidates": []})
