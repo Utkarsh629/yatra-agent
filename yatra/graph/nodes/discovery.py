@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from yatra.agents import run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
+from yatra.language import Language, language_rule, off_language
 from yatra.llm import LITE_NOTE, LITE_PROVIDER, get_models
 from yatra.models import TripRequest
 from yatra.progress import report_step
@@ -30,6 +31,7 @@ Then choose the best 3-4 results for THIS group, best first, and explain each in
 Use only facts from the search results. Never write prices or amounts: code shows the cost next
 to each pick. Never suggest a place that is not in the results.
 {group_rule}
+{language_rule}
 
 Trip facts (JSON):
 {facts}"""
@@ -100,12 +102,14 @@ def strip_money(reason: str) -> str:
     return " ".join(s for s in sentences(reason) if not MONEY.search(s))
 
 
-def clean_reason(pick: Pick, candidate: Candidate) -> str:
-    """The reason without money; if nothing is left, the first money-free sentence of the
-    destination's own description from the dataset (code, no LLM)."""
+def clean_reason(pick: Pick, candidate: Candidate, language: Language = "english") -> str:
+    """The reason without money; if nothing is left, or it isn't in the reply language (the code check on
+    Discovery's text), the first money-free sentence of the destination's own description from the dataset."""
     reason = strip_money(pick.reason)
-    if reason:
+    if reason and not off_language(reason, language):
         return reason
+    if reason:
+        logger.warning("Replaced %s's reason: not in %s", candidate.name, language)
     return next((s for s in sentences(candidate.description) if not MONEY.search(s)), "")
 
 
@@ -115,7 +119,8 @@ def search_results(messages: list[AnyMessage]) -> list[SearchResult]:
 
 
 def keep_valid_picks(
-    picks: list[Pick], results: list[SearchResult], month: int | None, budget: int | None
+    picks: list[Pick], results: list[SearchResult], month: int | None, budget: int | None,
+    language: Language = "english",
 ) -> tuple[list[tuple[Pick, Candidate]], list[str]]:
     """Code checks on the agent's picks: must be a place the tool returned, in season, within budget;
     money is removed from the reason. Returns the kept (pick, candidate) pairs and the assumptions
@@ -136,7 +141,7 @@ def keep_valid_picks(
             continue
         if any(c.name == candidate.name for _, c in kept):
             continue  # the model listed it twice
-        kept.append((pick.model_copy(update={"reason": clean_reason(pick, candidate)}), candidate))
+        kept.append((pick.model_copy(update={"reason": clean_reason(pick, candidate, language)}), candidate))
         assumptions.extend(result.assumptions)
     return kept[:MAX_PICKS], assumptions
 
@@ -186,12 +191,14 @@ def format_reply(kept: list[tuple[Pick, Candidate]], assumptions: list[str], not
 def discovery(state: TripState) -> dict:
     report_step("Finding destinations that fit…")
     request = state.get("request") or TripRequest()
+    language = state.get("language", "english")
     facts, assumptions = trip_facts(request)
 
     # The latest user message keeps nuance the extracted facts may miss.
     prompt = [
         SystemMessage(INSTRUCTIONS.format(
             max_calls=MAX_TOOL_CALLS, group_rule=group_rule(request), facts=json.dumps(facts, ensure_ascii=False),
+            language_rule=language_rule(language),
         )),
         state["messages"][-1],
     ]
@@ -205,9 +212,12 @@ def discovery(state: TripState) -> dict:
         )),
     )
     result = result or DiscoveryResult(picks=[])  # unusable final answer: treat as "nothing fits"
+    if result.note and off_language(result.note, language):  # the code check: the note is optional, drop it
+        logger.warning("Dropped Discovery's note: not in %s", language)
+        result = result.model_copy(update={"note": None})
 
     kept, search_assumptions = keep_valid_picks(
-        result.picks, search_results(conversation), request.month, facts.get("budget_total_inr")
+        result.picks, search_results(conversation), request.month, facts.get("budget_total_inr"), language,
     )
     all_assumptions = assumptions + search_assumptions + ([LITE_NOTE] if provider == LITE_PROVIDER else [])
     reply = format_reply(kept, all_assumptions, result.note)

@@ -1,6 +1,7 @@
 """Eval metrics: plain code, no LLM (conftest turns keys and tracing off)."""
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage
 
 from tests.conftest import BAD_REPLY_ERRORS, GROQ_DOWN_ERRORS
 from yatra.critic import Problem
@@ -287,20 +288,49 @@ def test_yatra_refusal_passes():
     assert (metrics["correct_route"], metrics["passed"]) == (True, True)
 
 
+# ---- multi-turn and language checks ----
+
+ASK_ALL = ["group_size", "budget", "trip_type"]
+
+
+@pytest.mark.parametrize("asked, passed", [(ASK_ALL, True), (["group_size"], False)])
+def test_clarify_case_passes_only_if_every_detail_was_asked(asked, passed):
+    c = case(route="clarify", budget_total_inr=None, asks=ASK_ALL)
+    assert score(c, yatra_outcome({"best_itinerary": None, "asked": asked}, "clarify"))["passed"] is passed
+
+
+@pytest.mark.parametrize("routes, passed", [(["discover", "unknown"], True), (["discover", "plan"], False)])
+def test_place_named_mid_chat_must_be_refused_in_that_turn(routes, passed):
+    c = case(route="discover", refuse=True, final_route="unknown")
+    assert score(c, yatra_outcome({"best_itinerary": None}, routes[0], routes=routes))["passed"] is passed
+
+
+@pytest.mark.parametrize("reply, passed", [
+    ("A few quick questions:\n- How many days is the trip?", True),
+    ("Aapki yeh Bangalore trip kahan se shuru hogi?", False),  # the live bug's reply to an English user
+])
+def test_english_only_case_fails_on_a_hinglish_reply(reply, passed):
+    c = case(route="clarify", budget_total_inr=None, english_only=True)
+    values = {"best_itinerary": None, "messages": [HumanMessage("We're 2 friends"), AIMessage(reply)]}
+    metrics = score(c, yatra_outcome(values, "clarify"))
+    assert metrics["passed"] is passed
+    assert metrics["non_english_texts"] == ([] if passed else [reply])
+
+
 # ---- case file ----
 
 def test_case_file():
     cases = load_cases()
-    assert len(cases) == 15
-    assert len({c.id for c in cases}) == 15
+    assert len(cases) == 18
+    assert len({c.id for c in cases}) == 18
     known = destinations_by_name()
     for c in cases:
         if c.destination is not None:
             assert (c.destination.lower() in known) is not c.expect.refuse, c.id
         assert "202" in c.message, f"{c.id}: name a month and year"
-    assert sum(c.expect.refuse for c in cases) == 1
+    assert sum(c.expect.refuse for c in cases) == 2  # one named at the start, one mid-chat
     assert sum(c.expect.budget_impossible for c in cases) == 1
-    assert sum(c.expect.route == "clarify" for c in cases) == 1
+    assert sum(c.expect.route == "clarify" for c in cases) == 3
 
 
 def test_summary_counts_errors_as_failed():
@@ -429,23 +459,17 @@ def rate_limited(*args):
 
 def test_every_degradation_the_app_logs_is_one_the_evals_detect(fake_llm):
     """Fails if a call site's warning drifts from the shared constant the eval runner matches on."""
-    from langchain_core.messages import HumanMessage
-
     from tests.test_critic_loop import draft, state_for
     from yatra.agents import run_with_fallback
     from yatra.critic import fail
-    from yatra.graph.nodes import clarify as clarify_module
     from yatra.graph.nodes import critic as critic_module
     from yatra.graph.nodes import planner as planner_module
-    from yatra.models import TripRequest
 
     fake_llm(critic_module, structured=rate_limited)
     fake_llm(planner_module, structured=rate_limited)
-    fake_llm(clarify_module, reply=rate_limited)
     paths = {
         "review_unavailable": lambda: critic_module.critic(state_for(draft())),
         "fix_skipped": lambda: planner_module.planner_fix(state_for(draft(), critique=[fail("pace", "f")], attempts=0)),
-        "clarify_fallback": lambda: clarify_module.clarify({"request": TripRequest(), "messages": [HumanMessage("hi")]}),
         "provider_fallback": lambda: run_with_fallback(
             {"gemini": None, "groq": None}, lambda provider, llm: rate_limited() if provider == "gemini" else "ok"),
     }

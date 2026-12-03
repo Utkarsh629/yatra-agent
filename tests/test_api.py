@@ -5,6 +5,7 @@ import json
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import GoogleAPIError
 
 from yatra.api import fake_graph
@@ -225,6 +226,20 @@ def test_daily_limit_counts_agent_runs_only(client):
     assert response.status_code == 429  # every turn refused at the limit, even a clarifying one
     assert response.json()["detail"] == "You've used all 2 plans for today. Come back after midnight (IST) for more."
     assert names(chat(client, "hill station", name="Priya"))[-1] == "candidates"  # other users unaffected
+
+
+class NoResultGraph:
+    """An agent route that ends with only a reply: "I don't have data on X" or "nothing fits"."""
+    def stream(self, *args, **kwargs):
+        yield "updates", {"router": {"route": "plan"}}
+        yield "updates", {"unknown_destination": {"messages": [AIMessage("I don't have data on Atlantis yet.")]}}
+
+
+def test_only_turns_with_picks_or_a_plan_count(client):
+    chat(client, "ask me")  # a question
+    client.app.state.graph = NoResultGraph()
+    chat(client, "plan it")  # routed to an agent, but the user got no picks or plan
+    assert client.app.state.usage.runs_today(user_id(client, "Ravi")) == 0
 
 
 class FailingGraph:

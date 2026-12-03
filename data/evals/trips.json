@@ -1,5 +1,5 @@
 {
-  "note": "Eval cases for scripts/run_evals.py. Every message names a month and year so seasonal rules don't drift with today's date. expect.route is the first turn's route; budget_total_inr is the case's own number (an Intake mistake can't move the bar). destination = the place named in the message (null for 'suggest somewhere'), checked against the dataset by tests/test_evals.py.",
+  "note": "Eval cases for scripts/run_evals.py. Every message names a month and year so seasonal rules don't drift with today's date. expect.route is the first turn's route; budget_total_inr is the case's own number (an Intake mistake can't move the bar). destination = the place the messages name (null for 'suggest somewhere'). follow_ups = later user turns; asks = every detail Clarify asked by the end; final_route = the last turn's route; english_only = every reply and all plan text must be English, checked against the dataset by tests/test_evals.py.",
   "cases": [
     {
       "id": "seniors-shimla", "tags": ["named", "seniors", "comfortable"], "origin": "Delhi", "destination": "Shimla",
@@ -69,12 +69,29 @@
     {
       "id": "unknown-lakshadweep", "tags": ["named", "not-in-data"], "origin": "Bengaluru", "destination": "Lakshadweep",
       "message": "Lakshadweep for 5 days in January 2027, 2 adults from Bengaluru, budget ₹90,000.",
-      "expect": {"route": "plan", "budget_total_inr": 90000, "refuse": true}
+      "expect": {"route": "unknown", "budget_total_inr": 90000, "refuse": true, "final_route": "unknown"}
     },
     {
       "id": "missing-budget", "tags": ["named", "missing-field"], "origin": "Delhi", "destination": "Nainital",
       "message": "Planning Nainital for 4 days in October 2027 with my family, 4 of us from Delhi.",
       "expect": {"route": "clarify", "budget_total_inr": null}
+    },
+    {
+      "id": "ask-me-vague", "tags": ["vague", "missing-field", "english", "regression:clarify-all"], "origin": "Delhi", "destination": null,
+      "message": "Can you help me plan a trip in March 2027? Ask me whatever you need.",
+      "expect": {"route": "clarify", "budget_total_inr": null, "asks": ["group_size", "budget", "trip_type"], "english_only": true}
+    },
+    {
+      "id": "unknown-mid-chat", "tags": ["discover", "not-in-data", "multi-turn", "english"], "origin": "Chennai", "destination": "Lakshadweep",
+      "message": "Suggest a beach for 2 adults from Chennai, 4 days in February 2027, ₹40,000 total.",
+      "follow_ups": ["Actually, can we do Lakshadweep instead?"],
+      "expect": {"route": "discover", "budget_total_inr": 40000, "refuse": true, "final_route": "unknown", "english_only": true}
+    },
+    {
+      "id": "english-bangalore", "tags": ["named", "multi-turn", "english", "regression:language", "regression:alias"], "origin": "Delhi", "destination": "Bangalore",
+      "message": "We're 2 friends with ₹30,000 total for a trip in April 2027. Ask me if you need anything else.",
+      "follow_ups": ["Bangalore"],
+      "expect": {"route": "clarify", "budget_total_inr": 30000, "asks": ["trip_type", "days", "origin"], "final_route": "clarify", "english_only": true}
     }
   ]
 }

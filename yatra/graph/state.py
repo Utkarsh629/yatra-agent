@@ -19,6 +19,7 @@ class TripState(TypedDict, total=False):  # total=False: keys may be absent, rea
     request: TripRequest  # no reducer: a node's value replaces the old one
     route: str  # "clarify" | "discover" | "plan" | "unchanged", set by the router
     asked: list[str]  # details Clarify already asked about; each is asked at most once
+    language: str  # "english" | "hinglish": the reply language, decided in code by Intake (yatra/language.py)
     candidates: list[Candidate]  # Discovery's checked picks, best first
     pick_info: PickInfo  # what Discovery said around those picks (note, footnote, assumptions)
     itinerary: Itinerary | None  # the Planner's plan; None after a failed planning run

@@ -260,7 +260,6 @@ def query_text(query: str) -> str:
 # row degraded (yatra/evals.py DEGRADATIONS), so the app and the evals share these exact strings.
 FIX_SKIPPED = "planner_fix failed; finalizing with the current plan"
 REVIEW_SKIPPED = "Sense review failed; continuing without it"
-CLARIFY_FALLBACK = "Clarify LLM call failed; using the fixed question"
 PROVIDER_FALLBACK = "Agent run on {provider} failed; restarting on the next provider"
 
 

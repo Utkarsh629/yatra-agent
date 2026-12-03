@@ -121,20 +121,22 @@ def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
     app_logger = logging.getLogger("yatra")
     app_logger.addHandler(degradations)
     try:
-        route = turn(case.message)
+        routes = [turn(text) for text in [case.message, *case.follow_ups]]  # the case's own turns, in order
         values = graph.get_state(config).values
-        if route == "discover" and values.get("candidates"):  # non-interactive: take the first pick
+        if routes[-1] == "discover" and values.get("candidates"):  # non-interactive: take the first pick
             turn(f"Let's go with {values['candidates'][0].name}")
             values = graph.get_state(config).values
     finally:
         app_logger.removeHandler(degradations)
-    return yatra_outcome(values, route, reached_planner, critic_attempts, applied_fixes, degradations.events)
+    return yatra_outcome(values, routes[0], reached_planner, critic_attempts, applied_fixes, degradations.events,
+                         routes)
 
 
 def run_baseline(case: Case, usage: UsageMetadataCallbackHandler):
     # The same one retry on an unparseable reply that Intake gets.
     plan = invoke_with_feedback(get_structured("flash", BaselinePlan),
-                                [SystemMessage(BASELINE_PROMPT), HumanMessage(case.message)], 2, {"callbacks": [usage]})
+                                [SystemMessage(BASELINE_PROMPT), HumanMessage("\n".join([case.message, *case.follow_ups]))],
+                                2, {"callbacks": [usage]})
     return baseline_outcome(case, plan)
 
 

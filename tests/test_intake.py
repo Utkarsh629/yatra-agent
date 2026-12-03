@@ -3,7 +3,7 @@ from datetime import date
 import groq
 import pytest
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import ValidationError
 
 from tests.conftest import groq_bad_request
@@ -47,10 +47,23 @@ def test_prompt_carries_previous_request_and_today():
     assert prompt[1].content == "make it 5 days"
 
 
+@pytest.mark.parametrize("messages, language", [
+    (["ask me"], "english"),
+    (["Ooty jaana hai 4 din"], "hinglish"),
+    (["Goa jaana hai", "4"], "hinglish"),  # a bare answer keeps the language decided earlier
+    (["Plan a trip for us", "Bangalore"], "english"),  # the live bug: English in got a Hinglish question
+    (["पहाड़ जाना है"], "hinglish"),
+])
+def test_intake_decides_the_reply_language_in_code(fake_llm, messages, language):
+    fake_llm(intake_module, structured=lambda prompt: TripRequest())
+    history = [m for text in messages for m in (HumanMessage(text), AIMessage("A question?"))][:-1]
+    assert intake({"messages": history})["language"] == language
+
+
 def test_intake_returns_llm_request(fake_llm):
     fake_llm(intake_module, structured=lambda prompt: TripRequest(destination="Goa", days=4))
     result = intake({"messages": [HumanMessage("Goa 4 din")]})
-    assert result == {"request": TripRequest(destination="Goa", days=4)}
+    assert result["request"] == TripRequest(destination="Goa", days=4)
 
 
 def test_intake_retries_once_then_keeps_previous_request(fake_llm):
@@ -63,7 +76,7 @@ def test_intake_retries_once_then_keeps_previous_request(fake_llm):
     fake_llm(intake_module, structured=always_broken)
     previous = TripRequest(destination="Goa")
     result = intake({"messages": [HumanMessage("hmm")], "request": previous})
-    assert result == {"request": previous}
+    assert result["request"] == previous
     assert len(calls) == 2  # first try + one retry
 
 
@@ -77,7 +90,7 @@ def test_intake_retries_groq_tool_use_failed(fake_llm):
         return reply
 
     fake_llm(intake_module, structured=flaky)
-    assert intake({"messages": [HumanMessage("Goa")]}) == {"request": TripRequest(destination="Goa")}
+    assert intake({"messages": [HumanMessage("Goa")]})["request"] == TripRequest(destination="Goa")
 
 
 def test_intake_surfaces_other_bad_requests(fake_llm):
@@ -92,7 +105,7 @@ def test_intake_surfaces_other_bad_requests(fake_llm):
 def test_intake_keeps_previous_when_llm_returns_nothing(fake_llm):
     fake_llm(intake_module, structured=lambda prompt: None)
     previous = TripRequest(days=3)
-    assert intake({"messages": [HumanMessage("ok")], "request": previous}) == {"request": previous}
+    assert intake({"messages": [HumanMessage("ok")], "request": previous})["request"] == previous
 
 
 # ---- integration tests: real Gemini ----

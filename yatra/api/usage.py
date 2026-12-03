@@ -1,4 +1,4 @@
-"""The daily limit: Discovery and Planner runs per user per IST day (the steps that spend LLM quota).
+"""The daily limit: turns that gave the user picks or a plan, per user per IST day.
 
 Two stores with the same two methods: Postgres (the `usage` table) for the real app, and an in-memory
 dict for FAKE_GRAPH mode, so the 429 path runs in unit tests and the UI can be built against it.
@@ -13,9 +13,10 @@ from psycopg_pool import ConnectionPool
 IST = ZoneInfo("Asia/Kolkata")
 
 
-def counts_toward_limit(route: str) -> bool:
-    """Clarify and the no-change reply are cheap; only these two routes run an agent."""
-    return route in ("discover", "plan")
+def counts_toward_limit(event: str) -> bool:
+    """Only a turn that delivers picks or a plan counts. Questions, "I don't have data on X", "nothing fits"
+    and failed turns are free: the user got nothing to use, whatever the turn cost us."""
+    return event in ("candidates", "itinerary")
 
 
 def ist_today() -> date:

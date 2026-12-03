@@ -180,8 +180,7 @@ def chat(body: ChatIn, request: Request, thread_id: Annotated[str, Depends(owned
     counts, failed = False, False
     try:
         for item in turn_events(request.app.state.graph, config, body.message):
-            if item["event"] == "route":
-                counts = counts_toward_limit(item["data"])
+            counts = counts or counts_toward_limit(item["event"])
             if item["event"] == "error":
                 failed = True
             if item["event"] == "itinerary":

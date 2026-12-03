@@ -60,10 +60,26 @@ def read_destinations(path: Path = DESTINATIONS_FILE) -> list[Destination]:
     return [Destination.model_validate(entry) for entry in data["destinations"]]
 
 
+# Other names people use for places in the dataset: old city names and common short forms. "Bangalore"
+# once got "I don't have data on Bangalore" although Bengaluru is in the data. Only true alternate names:
+# origin_cities.json's aliases also map suburbs to a city (Gurgaon -> Delhi), which is wrong for a destination.
+DESTINATION_ALIASES = {
+    "Bengaluru": ["Bangalore"], "Mumbai": ["Bombay"], "Chennai": ["Madras"], "Kolkata": ["Calcutta"],
+    "Mysuru": ["Mysore"], "Puducherry": ["Pondicherry", "Pondy"], "Kochi": ["Cochin"], "Prayagraj": ["Allahabad"],
+    "Varanasi": ["Banaras", "Benares", "Kashi"], "Ooty": ["Udhagamandalam", "Ootacamund"],
+    "Coorg": ["Kodagu", "Madikeri"], "Alleppey": ["Alappuzha"], "Mahabalipuram": ["Mamallapuram"],
+    "Thanjavur": ["Tanjore"], "Visakhapatnam": ["Vizag"], "Delhi": ["New Delhi"], "Jim Corbett": ["Corbett"],
+    "Chikmagalur": ["Chikkamagaluru"], "Cherrapunji": ["Sohra"], "Andaman Islands": ["Andaman", "Andamans"],
+    "Leh": ["Ladakh", "Leh Ladakh"], "Rann of Kutch": ["Kutch"], "Gir National Park": ["Gir", "Sasan Gir"],
+}
+
+
 @cache  # read and validate the file once per process
 def destinations_by_name() -> dict[str, Destination]:
-    """Lower-cased name -> Destination, for case-insensitive lookups by tools and the Planner."""
-    return {d.name.lower(): d for d in read_destinations()}
+    """Lower-cased name or alias -> Destination, for case-insensitive lookups by tools and the Planner."""
+    by_name = {d.name.lower(): d for d in read_destinations()}
+    aliases = {alias.lower(): by_name[name.lower()] for name, names in DESTINATION_ALIASES.items() for alias in names}
+    return {**aliases, **by_name}  # a real name always wins over an alias
 
 
 class Member(BaseModel):

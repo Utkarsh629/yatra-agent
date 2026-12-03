@@ -6,6 +6,7 @@ from datetime import date
 from langchain_core.messages import AnyMessage, SystemMessage
 
 from yatra.graph.state import TripState
+from yatra.language import reply_language
 from yatra.llm import get_structured, invoke_with_feedback, is_bad_generation
 from yatra.models import TripRequest
 
@@ -25,6 +26,8 @@ The details known so far are below as JSON. Return the FULL updated request:
 - take values only from the USER's messages. Assumptions in the assistant's replies (e.g. "assumed
   4 days") are not facts the user gave. A pick from the assistant's numbered list ("pehla wala",
   "option 2") does set destination to that place.
+- if the assistant said it has no data on a place, keep destination null unless the user names a
+  place again in their latest message.
 
 Rules:
 - Amounts are rupees: "30k" = 30000, "1.5 lakh" = 150000.
@@ -46,8 +49,9 @@ def build_prompt(previous: TripRequest, messages: list[AnyMessage], today: date)
 
 
 def intake(state: TripState) -> dict:
-    """LangGraph node: returns only the keys it changes ({"request": ...})."""
+    """LangGraph node: returns only the keys it changes (request, and the reply language, decided in code)."""
     previous = state.get("request") or TripRequest()
+    language = reply_language(state["messages"])
     try:
         request = invoke_with_feedback(get_structured(INTAKE_MODEL, TripRequest),
                                        build_prompt(previous, state["messages"], date.today()), MAX_ATTEMPTS)
@@ -56,7 +60,5 @@ def intake(state: TripState) -> dict:
             raise  # a real failure (bad key, every provider down) should surface
         # Keep what we knew rather than crash the chat; the Router will ask for anything missing.
         logger.warning("Intake output unusable after %d attempts; keeping previous request", MAX_ATTEMPTS)
-        return {"request": previous}
-    if request is None:
-        return {"request": previous}
-    return {"request": request}
+        return {"request": previous, "language": language}
+    return {"request": request or previous, "language": language}

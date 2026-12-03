@@ -61,6 +61,16 @@ def test_keep_valid_picks_applies_code_checks():
     assert assumptions == SEARCH.assumptions * 2  # duplicates are removed when formatting
 
 
+@pytest.mark.parametrize("language, kept_reason", [
+    ("english", "A test hill station with views."),  # the code check: the dataset's own sentence instead
+    ("hinglish", "Bacchon ke liye accha hai, thandi jagah hai."),
+])
+def test_a_hinglish_reason_is_replaced_for_an_english_user(language, kept_reason):
+    picks = [Pick(name="Ooty", reason="Bacchon ke liye accha hai, thandi jagah hai.")]
+    kept, _ = keep_valid_picks(picks, [SEARCH], month=None, budget=None, language=language)
+    assert kept[0][0].reason == kept_reason
+
+
 def test_keep_valid_picks_drops_over_budget():
     # 70% of 25,000 = 17,500 for ground costs; Ooty's estimate is 20,000.
     kept, _ = keep_valid_picks([Pick(name="Ooty", reason="r")], [SEARCH], month=None, budget=25_000)

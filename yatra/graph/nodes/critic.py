@@ -107,7 +107,8 @@ def critic(state: TripState) -> dict:
     request = state.get("request") or TripRequest()
     itinerary = state["itinerary"]
     destination = find_destination(request)
-    problems = check_itinerary(itinerary, request, destination, state.get("transport_options", []))
+    problems = check_itinerary(itinerary, request, destination, state.get("transport_options", []),
+                               state.get("language", "english"))
     if count_fails(problems) == 0:  # the review costs an LLM call: only on plans the code accepts
         problems += review(itinerary, request, destination)
 

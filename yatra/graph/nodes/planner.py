@@ -14,6 +14,7 @@ from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
     leg_text, light_day_limit,
 )
+from yatra.language import language_rule
 from yatra.llm import (
     FIX_SKIPPED, LITE_NOTE, LITE_PROVIDER, get_models, invoke_with_feedback, log_failure, structured,
 )
@@ -21,7 +22,8 @@ from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.progress import report, report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportResult, for_model, load_rates, run_search, search_flights_tool, search_trains_tool,
+    TransportResult, distance_km, for_model, load_cities, load_rates, run_search, search_flights_tool,
+    search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,15 +81,44 @@ UNCHANGED_REPLY = (
 )
 
 
+TRIP_TYPES = "hills, beach, heritage, spiritual, wildlife or a city"
+
+
+def places_near(name: str, count: int = 3) -> list[str]:
+    """Our destinations nearest to a place we know only as a city (origin_cities.json has its lat/lon)."""
+    supported, nearby = load_cities()
+    city = next((c for c in [*supported, *nearby]
+                 if name.strip().lower() in {c.name.lower(), *(a.lower() for a in c.aliases)}), None)
+    if city is None:
+        return []
+    places = {d.name: d for d in destinations_by_name().values()}.values()  # each place once (aliases repeat it)
+    return [d.name for d in sorted(places, key=lambda d: distance_km(city.lat, city.lon, d.lat, d.lon))[:count]]
+
+
 def unknown_destination_reply(name: str) -> str:
+    """Said in the same turn the place is named, before any question: a close name, else places near it,
+    else the kinds of trip we can suggest from."""
     known = destinations_by_name()
-    # Fuzzy match on names. 0.7, not difflib's default 0.6: with ~130 names, 0.6 let in weak
+    # Fuzzy match on names and aliases. 0.7, not difflib's default 0.6: with ~130 names, 0.6 let in weak
     # look-alikes ("Shimlaa" also matched Kohima, "Manalli" Majuli).
-    close = difflib.get_close_matches(name.lower(), known, n=3, cutoff=0.7)
+    close = list(dict.fromkeys(known[c].name for c in difflib.get_close_matches(name.lower(), known, n=5, cutoff=0.7)))
     if close:
-        return f"I don't have data on {name} yet. Did you mean {' or '.join(known[c].name for c in close)}?"
-    return (f"I don't have data on {name} yet. Tell me what kind of trip you want (hills, beach, "
-            "heritage...) and I'll suggest places I know.")
+        return f"I don't have data on {name} yet. Did you mean {' or '.join(close[:3])}?"
+    near = places_near(name)
+    if near:
+        return (f"I don't have data on {name} yet. Places I know near it: {', '.join(near)}. Or tell me the kind "
+                f"of trip you want ({TRIP_TYPES}) and I'll suggest places.")
+    return (f"I don't have data on {name} yet. Tell me the kind of trip you want ({TRIP_TYPES}) "
+            "and I'll suggest places I know.")
+
+
+def unknown_destination(state: TripState) -> dict:
+    """Router's unknown-destination route (code, no LLM). The place is dropped from the request, so the next
+    turn doesn't stop on it again; the old plan is cleared, as the Planner did when it found an unknown place."""
+    request = state["request"]
+    return {"messages": [AIMessage(unknown_destination_reply(request.destination or "that place"))],
+            "request": request.model_copy(update={"destination": None}),
+            "itinerary": None, "planned_request": None}
 
 
 def tools_for(request: TripRequest) -> list[BaseTool]:
@@ -228,6 +259,7 @@ def planner(state: TripState) -> dict:
 
     report_step(f"Planning your trip to {destination.name}…")
     rules, assumptions = plan_setup(request, destination)
+    rules += "\n" + language_rule(state.get("language", "english"))
     prompt = [SystemMessage(INTRO + SEARCH_STEP + rules), state["messages"][-1]]  # latest message keeps nuance
     tools = tools_for(request)
 
@@ -297,6 +329,7 @@ def planner_fix(state: TripState) -> dict:
         "plan": current.model_dump(),
         "transport_options": [for_model(option) for option in options],
     }
+    rules += "\n" + language_rule(state.get("language", "english"))
     prompt = [SystemMessage(INTRO + FIX_STEP + rules),
               HumanMessage(json.dumps(work, ensure_ascii=False, separators=(",", ":")))]
     try:

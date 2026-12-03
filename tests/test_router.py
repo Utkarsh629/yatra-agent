@@ -47,6 +47,10 @@ def test_members_count_as_group_size():
     (DISCOVER_READY, "discover"),
     (PLAN_READY, "plan"),
     (PLAN_READY | {"origin": None}, "clarify"),
+    # A named place we have no data on is said at once, before any missing detail is asked for.
+    ({"destination": "Atlantis"}, "unknown"),
+    (PLAN_READY | {"destination": "Atlantis"}, "unknown"),
+    (PLAN_READY | {"destination": "Bangalore"}, "plan"),  # an old name for Bengaluru, which we have
 ])
 def test_decide_route(fields, expected_route):
     assert decide_route(TripRequest.model_validate(fields), asked=[]) == expected_route

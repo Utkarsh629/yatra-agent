@@ -1,53 +1,47 @@
-"""Clarify node: asks ONE question about the most important missing detail."""
+"""Clarify node: asks for every missing detail in ONE message, one short line each. Plain code, no LLM:
+the questions are fixed, so the reply is instant, costs no quota and is always in the decided language."""
 
-import logging
-
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage
+from langchain_core.messages import AIMessage
 
 from yatra.graph.router import Detail, missing_details
 from yatra.graph.state import TripState
-from yatra.llm import CLARIFY_FALLBACK, get_llm, log_failure
+from yatra.language import Language
 from yatra.models import TripRequest
 
-logger = logging.getLogger(__name__)
-
-CLARIFY_MODEL = "lite"  # DESIGN: Flash-Lite
-
-# What to ask per detail. Also the fallback question when the LLM call fails.
-QUESTIONS: dict[Detail, str] = {
-    "group_size": "How many people are travelling?",
-    "budget": "What's your budget for the trip, in total or per person?",
-    "trip_type": "What kind of place are you in the mood for: hills, beach, heritage, spiritual, wildlife or a city?",
-    "days": "How many days is the trip?",
-    "origin": "Which city will you be starting from?",
+QUESTIONS: dict[Language, dict[Detail, str]] = {
+    "english": {
+        "group_size": "How many people are travelling?",
+        "budget": "What's your budget for the trip, in total or per person?",
+        "trip_type": "What kind of place are you in the mood for: hills, beach, heritage, spiritual, wildlife or a city?",
+        "days": "How many days is the trip?",
+        "origin": "Which city will you be starting from?",
+    },
+    "hinglish": {
+        "group_size": "Kitne log ja rahe hain?",
+        "budget": "Trip ka budget kitna hai, total ya per person?",
+        "trip_type": "Kaisi jagah chahiye: pahaad, beach, heritage, spiritual, wildlife ya city?",
+        "days": "Trip kitne din ka hai?",
+        "origin": "Aap kis shehar se shuru karenge?",
+    },
+}
+# Each detail is asked once (see router.missing_details): unanswered ones become labeled assumptions.
+INTRO: dict[Language, str] = {
+    "english": "A few quick questions so I can plan this well (answer what you know; I'll assume the rest):",
+    "hinglish": "Kuch sawaal, taaki main achha plan bana sakoon (jo pata hai woh batao, baaki main maan lunga):",
 }
 
-INSTRUCTIONS = """You are a friendly Indian travel planner. Ask the user exactly ONE short question
-that finds out this: "{question}"
-Reply in the user's own style (English, Hindi or Hinglish). Output only the question.
 
-Known so far: {request}"""
-
-
-def build_prompt(detail: Detail, request: TripRequest, messages: list[AnyMessage]) -> list[AnyMessage]:
-    system = INSTRUCTIONS.format(question=QUESTIONS[detail], request=request.model_dump_json(exclude_defaults=True))
-    return [SystemMessage(system), *messages]
+def questions_text(details: list[Detail], language: Language) -> str:
+    lines = [QUESTIONS[language][d] for d in details]
+    if len(lines) == 1:
+        return lines[0]
+    return "\n".join([INTRO[language], *(f"- {line}" for line in lines)])
 
 
 def clarify(state: TripState) -> dict:
     request = state.get("request") or TripRequest()
     asked = state.get("asked", [])
-    detail = missing_details(request, asked)[0]  # the router only sends us here if something is missing
-
-    try:
-        reply = get_llm(CLARIFY_MODEL).invoke(build_prompt(detail, request, state["messages"]))
-        question = reply.text.strip()  # .text joins Gemini 3's content blocks into plain text
-    except Exception as error:
-        # Any failure (rate limit, network, bad key) still leaves the user with a good question.
-        log_failure(logger, CLARIFY_FALLBACK, error)
-        question = ""
-    if not question:
-        question = QUESTIONS[detail]
-
+    details = missing_details(request, asked)  # the router only sends us here if something is missing
+    language = state.get("language", "english")
     # asked has no reducer, so return the whole new list (the old one is replaced).
-    return {"messages": [AIMessage(question)], "asked": [*asked, detail]}
+    return {"messages": [AIMessage(questions_text(details, language))], "asked": [*asked, *details]}

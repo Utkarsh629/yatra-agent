@@ -54,6 +54,25 @@ def test_clean_plan_has_no_problems():
     assert check_itinerary(itinerary(request=request), request, HILLPUR, OPTIONS) == []
 
 
+# ---- language: an English user's plan must be in English (the code check on the Planner's text) ----
+
+@pytest.mark.parametrize("language, failed", [("english", True), ("hinglish", False)])
+def test_hinglish_plan_text_fails_only_for_an_english_user(language, failed):
+    request = TripRequest(days=3, group_size=4, budget_total_inr=60_000)
+    days = easy_days(3)
+    days[1] = DayPlan(day=2, title="Aaram ka din", activities=[act("11:00", "13:00", "Mall Road pe ghumna hai aur chai")])
+    problems = check_itinerary(itinerary(days=days, request=request), request, HILLPUR, OPTIONS, language)
+    assert (("fail", "language") in checks(problems)) is failed
+
+
+def test_hindi_place_names_in_english_text_are_not_hinglish():
+    request = TripRequest(days=3, group_size=4, budget_total_inr=60_000)
+    days = easy_days(3)
+    days[0] = DayPlan(day=1, title="Ganga aarti", activities=[act("11:00", "13:00", "Evening aarti at Har Ki Pauri")])
+    problems = check_itinerary(itinerary(days=days, request=request), request, HILLPUR, OPTIONS, "english")
+    assert ("fail", "language") not in checks(problems)
+
+
 # ---- transport: invalid id is a fixable fail; no data is only a warning ----
 
 def test_invalid_option_id_fails_and_lists_valid_ids():

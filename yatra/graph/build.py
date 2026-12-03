@@ -18,7 +18,7 @@ from yatra.graph.nodes.clarify import clarify
 from yatra.graph.nodes.critic import after_critic, critic, finalize
 from yatra.graph.nodes.discovery import discovery
 from yatra.graph.nodes.intake import intake
-from yatra.graph.nodes.planner import plan_unchanged, planner, planner_fix
+from yatra.graph.nodes.planner import plan_unchanged, planner, planner_fix, unknown_destination
 from yatra.graph.router import router
 from yatra.graph.state import TripState
 from yatra.itinerary import Activity, DayPlan, Itinerary, TripCost
@@ -67,6 +67,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_node("discovery", discovery)
     builder.add_node("planner", planner)
     builder.add_node("plan_unchanged", plan_unchanged)
+    builder.add_node("unknown_destination", unknown_destination)
     builder.add_node("critic", critic)
     builder.add_node("planner_fix", planner_fix)
     builder.add_node("finalize", finalize)
@@ -76,6 +77,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     # The path map keys are the router's routes; values are the node to run next.
     builder.add_conditional_edges("router", lambda state: state["route"], {
         "clarify": "clarify", "discover": "discovery", "plan": "planner", "unchanged": "plan_unchanged",
+        "unknown": "unknown_destination",
     })
     # No itinerary means the Planner already replied (unknown destination, unusable draft).
     builder.add_conditional_edges(
@@ -88,5 +90,6 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStat
     builder.add_edge("clarify", END)
     builder.add_edge("discovery", END)
     builder.add_edge("plan_unchanged", END)
+    builder.add_edge("unknown_destination", END)
     builder.add_edge("finalize", END)
     return builder.compile(checkpointer=checkpointer)

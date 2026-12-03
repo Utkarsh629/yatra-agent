@@ -10,6 +10,7 @@ from yatra.itinerary import (
     DEFAULT_PACE, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, light_day_limit,
     trip_cost,
 )
+from yatra.language import Language, off_language
 from yatra.models import Destination, TripRequest
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import TransportOption, clock, day_one_start, last_day_end, last_day_reason
@@ -365,11 +366,24 @@ def check_access_claims(itinerary: Itinerary, destination: Destination) -> list[
     return problems
 
 
+def check_language(itinerary: Itinerary, language: Language) -> list[Problem]:
+    """The code check on the Planner's text: an English user got Hinglish day or activity titles or notes.
+    Fixable: the fix call rewrites the text (the reply language is in its prompt too)."""
+    texts = [day.title for day in itinerary.days] + [a.title for day in itinerary.days for a in day.activities]
+    off = [text for text in [*texts, itinerary.notes or ""] if off_language(text, language)]
+    if not off:
+        return []
+    return [fail("language", f"Some plan text is not in English: {'; '.join(off[:3])}.")]
+
+
 def check_itinerary(
-    itinerary: Itinerary, request: TripRequest, destination: Destination, options: list[TransportOption]
+    itinerary: Itinerary, request: TripRequest, destination: Destination, options: list[TransportOption],
+    language: Language = "english",
 ) -> list[Problem]:
-    """All code checks. options: every option the Planner's tools returned (saved in state)."""
+    """All code checks. options: every option the Planner's tools returned (saved in state).
+    language: the reply language decided from the user's messages (yatra/language.py)."""
     return [
+        *check_language(itinerary, language),
         *check_transport(itinerary, options),
         *check_budget(itinerary, request, destination, options),
         *check_days(itinerary, request),

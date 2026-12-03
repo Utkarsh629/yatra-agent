@@ -8,9 +8,12 @@ from yatra.api import usage
 from yatra.api.usage import MemoryUsage, PostgresUsage, counts_toward_limit
 
 
-@pytest.mark.parametrize("route, counts", [("discover", True), ("plan", True), ("clarify", False), ("unchanged", False)])
-def test_counts_toward_limit(route, counts):
-    assert counts_toward_limit(route) is counts
+@pytest.mark.parametrize("event, counts", [
+    ("candidates", True), ("itinerary", True),  # picks or a plan reached the user
+    ("route", False), ("step", False), ("reply", False), ("error", False),  # questions, "no data", failures
+])
+def test_counts_toward_limit(event, counts):
+    assert counts_toward_limit(event) is counts
 
 
 def test_memory_usage_counts_per_name_and_day(monkeypatch):

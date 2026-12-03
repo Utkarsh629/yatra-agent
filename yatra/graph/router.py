@@ -3,10 +3,10 @@
 from typing import Literal
 
 from yatra.graph.state import TripState
-from yatra.models import TripRequest
+from yatra.models import TripRequest, destinations_by_name
 
 Detail = Literal["group_size", "budget", "trip_type", "days", "origin"]
-Route = Literal["clarify", "discover", "plan", "unchanged"]
+Route = Literal["clarify", "discover", "plan", "unchanged", "unknown"]
 
 # Order = the order Clarify asks in. Group size comes before budget because a per-person
 # budget needs it. Discovery doesn't need days (search assumes 4, labeled) or origin.
@@ -36,6 +36,10 @@ def decide_route(request: TripRequest, asked: list[str], planned: TripRequest | 
     If nothing changed since then (e.g. the user said "thanks"), re-planning would only burn quota."""
     if planned is not None and request == planned:  # Pydantic == compares every field
         return "unchanged"
+    # A named place we have no data on is said at once, before any question: asking five questions
+    # first and only then saying "no data" wastes the user's time.
+    if request.destination and request.destination.strip().lower() not in destinations_by_name():
+        return "unknown"
     if missing_details(request, asked):
         return "clarify"
     if request.destination:

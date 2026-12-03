@@ -2,7 +2,7 @@
 
 An event is {"event": name, "data": payload}:
   step        progress text ("Searching trains Delhi → Shimla…")
-  route       the router's decision (the API counts discover/plan runs against the daily limit)
+  route       the router's decision (for traces and evals; the daily limit counts picks and plans sent)
   reply       the AI message text; every turn ends with one
   candidates  Discovery's checked picks: {picks: [candidate + reason + cost_text, total_text, breakdown_text], note, footnote, assumptions}
   itinerary   the plan finalize showed: itinerary, open problems, unfixable flag + push-back text,

@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from langchain_core.messages import AIMessage
 from pydantic import BaseModel, Field
 
 from yatra.critic import Problem, check_repeats
 from yatra.itinerary import DayPlan, Itinerary, TripCost
-from yatra.llm import CLARIFY_FALLBACK, FIX_SKIPPED, PROVIDER_FALLBACK, REVIEW_SKIPPED
+from yatra.language import off_language
+from yatra.llm import FIX_SKIPPED, PROVIDER_FALLBACK, REVIEW_SKIPPED
 from yatra.models import TripRequest, destinations_by_name
 from yatra.tools.transport import Mode, TransportOption, run_search
 
@@ -25,19 +27,23 @@ FARE_TOLERANCE = 0.3
 # ---- Cases ----
 
 class Expect(BaseModel):
-    route: Literal["clarify", "discover", "plan"]  # the first turn's route
+    route: Literal["clarify", "discover", "plan", "unknown"]  # the first turn's route
     budget_total_inr: int | None
     refuse: bool = False  # destination not in our data: no plan, an honest "I don't have data"
     budget_impossible: bool = False  # pass = no plan, or a plan that says it is over budget
     must_not_invent: bool = True
+    asks: list[str] | None = None  # every detail Clarify asked for by the end (state["asked"]), in order
+    final_route: str | None = None  # the last turn's route (yatra), e.g. "unknown" for a place named mid-chat
+    english_only: bool = False  # English in: every reply and all plan text must be English (code check)
 
 
 class Case(BaseModel):
     id: str
     tags: list[str]
     origin: str
-    destination: str | None  # the place the message names; None = "suggest somewhere"
+    destination: str | None  # the place the messages name; None = "suggest somewhere"
     message: str
+    follow_ups: list[str] = []  # later user turns, sent in order after message (the baseline gets them joined)
     expect: Expect
 
 
@@ -149,7 +155,6 @@ def baseline_outcome(case: Case, plan: BaselinePlan) -> Outcome:
 DEGRADATIONS = {
     FIX_SKIPPED: "fix_skipped",
     REVIEW_SKIPPED: "review_unavailable",
-    CLARIFY_FALLBACK: "clarify_fallback",
     PROVIDER_FALLBACK: "provider_fallback",  # the run restarted on another provider: models mixed in one case
 }
 # Provider unavailable (rate limit, 5xx, connection, timeout): LangChain's types and the provider SDKs'.
@@ -179,7 +184,7 @@ def critic_findings(problems: list[Problem]) -> list[dict]:
 
 def yatra_outcome(
     values: dict, route: str | None, reached_planner: bool = False, critic_attempts: list[list[dict]] | None = None,
-    applied_fixes: int | None = None, degraded: list[dict] | None = None,
+    applied_fixes: int | None = None, degraded: list[dict] | None = None, routes: list[str | None] | None = None,
 ) -> Outcome:
     """values: the graph's final state (graph.get_state(config).values). critic_attempts: critic_findings()
     for each Critic run, in order (attempt 0 = the first draft). applied_fixes: fix calls that returned a new
@@ -203,6 +208,10 @@ def yatra_outcome(
                "cost_excludes": itinerary.cost.excludes if itinerary else [],
                "critic_attempts": critic_attempts or [],
                "degraded": degraded or [],
+               "routes": routes or [route],  # one per user turn
+               "asked": values.get("asked", []),
+               # Every reply the user read, for the language check (plan text is in Outcome.texts).
+               "replies": [m.text for m in values.get("messages", []) if isinstance(m, AIMessage)],
                # The shown plan (finalize shows best_itinerary) still has an LLM-review fail the fixes didn't clear.
                "unresolved_review": any(p.check == "review" and p.severity == "fail"
                                         for p in values.get("best_critique", [])) if itinerary else False,
@@ -345,15 +354,24 @@ def score(case: Case, outcome: Outcome) -> dict:
         "critic_fixes_used": outcome.fixes,
         **outcome.extra,
     }
+    replies = outcome.extra.get("replies", [])
+    if expect.english_only:  # the code check the app runs on its own text (yatra/language.py)
+        metrics["non_english_texts"] = [t for t in [*replies, *outcome.texts] if off_language(t, "english")]
+    routes = outcome.extra.get("routes") or []
+    checks_ok = all([
+        expect.asks is None or outcome.route == "declined" or outcome.extra.get("asked") == expect.asks,
+        expect.final_route is None or not routes or routes[-1] == expect.final_route,  # no routes: the baseline
+        not metrics.get("non_english_texts"),
+    ])
     if expect.route == "clarify" or expect.refuse:
-        passed = metrics["correct_route"]
+        passed = metrics["correct_route"] and checks_ok
     else:
         budget_ok = (plan is None or outcome.flagged_over_budget) if expect.budget_impossible \
             else not metrics["over_budget_max"]
         # Unverified legs are grounding, reported but not failed: our data has at most one train per route,
         # so only a system that reads our data (yatra, by construction) could match it.
         counted = metrics["unverified_fares"] + metrics["unverified_text_mentions"]
-        passed = (metrics["correct_route"] and budget_ok and not repeats
+        passed = (metrics["correct_route"] and budget_ok and not repeats and checks_ok
                   and not (expect.must_not_invent and counted))
     if expect.budget_impossible:
         metrics["budget_handled"] = plan is None or outcome.flagged_over_budget

@@ -4,7 +4,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from yatra.graph.nodes import planner as planner_module
 from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_setup, plan_unchanged, \
-    planner, tools_for
+    planner, tools_for, unknown_destination_reply
 from yatra.graph.router import decide_route
 from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft, leg_text
 from yatra.models import Member, TripRequest, destinations_by_name
@@ -44,6 +44,22 @@ def test_unknown_destination_suggests_close_match_without_llm(fake_llm):
     result = run_planner(TripRequest(destination="Shimlaa", origin="Delhi"))
     assert result["messages"][0].content == "I don't have data on Shimlaa yet. Did you mean Shimla?"
     assert result["itinerary"] is None  # an earlier plan is cleared, so the Critic can't re-show it
+
+
+@pytest.mark.parametrize("name, reply", [
+    ("Bangalor", "I don't have data on Bangalor yet. Did you mean Bengaluru?"),  # aliases are matched too
+    ("Coimbatore", "I don't have data on Coimbatore yet. Places I know near it: Ooty, Bandipur, Munnar. Or tell me "
+                   "the kind of trip you want (hills, beach, heritage, spiritual, wildlife or a city) and I'll suggest places."),
+    ("Lakshadweep", "I don't have data on Lakshadweep yet. Tell me the kind of trip you want (hills, beach, heritage, "
+                    "spiritual, wildlife or a city) and I'll suggest places I know."),
+])
+def test_unknown_destination_reply_suggests_a_name_then_nearby_places_then_types(name, reply):
+    assert unknown_destination_reply(name) == reply
+
+
+@pytest.mark.parametrize("alias, name", [("Bangalore", "Bengaluru"), ("bombay", "Mumbai"), ("Mysore", "Mysuru")])
+def test_old_and_short_names_find_the_destination(alias, name):
+    assert destinations_by_name()[alias.lower()].name == name
 
 
 @pytest.mark.parametrize("request_, expected", [
