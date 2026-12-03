@@ -33,7 +33,14 @@ PROVIDERS = ("gemini", "groq", "groq-first")  # see get_models
 # Errors that mean "this provider is unavailable right now": try the next one. Rate limit (429), server
 # error (5xx, e.g. Gemini's 503 UNAVAILABLE "high demand"), connection, timeout. Any other 4xx (bad key,
 # bad request) is a bug in our setup and should surface, not be hidden by a fallback.
-FALLBACK_ERRORS = (ModelRateLimitError, ModelAPIError, ModelConnectionError, ModelTimeoutError)
+# langchain-groq 1.2.1 doesn't map errors to LangChain's Model*Error types (it raises the groq SDK's own),
+# so without them a Groq 429 in groq-first (production) never reached Gemini. APITimeoutError subclasses
+# APIConnectionError; InternalServerError is every 5xx. BadRequestError (incl. tool_use_failed) and parse
+# errors are deliberately absent: a bad reply is retried with feedback, not a reason to switch provider.
+FALLBACK_ERRORS = (
+    ModelRateLimitError, ModelAPIError, ModelConnectionError, ModelTimeoutError,
+    groq.RateLimitError, groq.InternalServerError, groq.APIConnectionError,
+)
 # Total attempts on Gemini before falling back. Once the daily quota is gone every retry is another
 # 429, so retrying long only delays the switch to Groq.
 GEMINI_RETRIES = 2

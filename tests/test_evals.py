@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.conftest import BAD_REPLY_ERRORS, GROQ_DOWN_ERRORS
 from yatra.critic import Problem
 from yatra.evals import (
     DEGRADATIONS, AuditEntry, audit_flagged, degraded_event,
@@ -334,6 +335,15 @@ def load_runner():
 ])
 def test_degraded_event(message, error_type, event):
     found = degraded_event(message, error_type, "429 tokens per minute")
+    assert (found or {}).get("event") == event
+
+
+@pytest.mark.parametrize("error, event", [
+    *[(e, "review_unavailable") for e in GROQ_DOWN_ERRORS],  # what ChatGroq really raises: a skipped step
+    *[(e, None) for e in BAD_REPLY_ERRORS],  # the model's own result, scored as it is
+], ids=lambda x: type(x).__name__ if isinstance(x, Exception) else str(x))
+def test_degraded_event_classifies_real_sdk_errors(error, event):
+    found = degraded_event("Sense review failed; continuing without it", type(error).__name__, str(error))
     assert (found or {}).get("event") == event
 
 

@@ -5,8 +5,9 @@ from langchain_core.exceptions import ModelRateLimitError, OutputParserException
 from langchain_core.runnables import RunnableLambda
 from langchain_google_genai.chat_models import GoogleAPIError, GoogleInvalidRequestError
 
-from tests.conftest import FakeLLM, groq_bad_request
+from tests.conftest import BAD_REPLY_ERRORS, GROQ_DOWN_ERRORS, FakeLLM, groq_bad_request
 from yatra import llm as llm_module
+from yatra.agents import run_with_fallback
 from yatra.llm import (
     document_text, embed_in_chunks, get_llm, get_models, get_structured, is_bad_generation, log_failure, query_text, structured,
 )
@@ -75,6 +76,51 @@ def test_groq_structured_output_uses_strict_json_schema(fake_keys):
     request_format = structured("groq", groq_model, TripRequest).first.kwargs["response_format"]
     assert request_format["type"] == "json_schema"
     assert request_format["json_schema"]["strict"] is True
+
+
+# ---- groq-first (production): Groq unavailable -> Gemini; a bad reply never switches provider ----
+
+def raises(error: Exception):
+    def raise_it(*args):
+        raise error
+    return raise_it
+
+
+def assert_falls_back_through_every_path(monkeypatch, error: Exception) -> None:
+    """Per call (get_llm: Intake, Clarify), structured (get_structured), and whole run (run_with_fallback: agents)."""
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "groq": fail(error), "gemini": RunnableLambda(lambda prompt: "from gemini"),
+    })
+    assert get_llm("lite").invoke("hi") == "from gemini"
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "groq": FakeLLM(structured=raises(error)), "gemini": FakeLLM(structured=lambda prompt: TripRequest(destination="Goa")),
+    })
+    assert get_structured("lite", TripRequest).invoke("hi") == TripRequest(destination="Goa")
+    run = lambda provider, llm: raises(error)() if provider == "groq" else "done on gemini"
+    assert run_with_fallback({"groq": None, "gemini": None}, run) == "done on gemini"
+
+
+@pytest.mark.parametrize("error", GROQ_DOWN_ERRORS, ids=lambda e: type(e).__name__)
+def test_groq_first_falls_back_to_gemini_when_groq_is_down(monkeypatch, error):
+    assert_falls_back_through_every_path(monkeypatch, error)
+
+
+@pytest.mark.parametrize("error", BAD_REPLY_ERRORS, ids=lambda e: type(e).__name__)
+def test_bad_model_reply_does_not_switch_provider(monkeypatch, error):
+    gemini_calls = []
+    gemini = lambda prompt: gemini_calls.append(prompt)
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {"groq": fail(error), "gemini": RunnableLambda(gemini)})
+    with pytest.raises(type(error)):
+        get_llm("lite").invoke("hi")
+    monkeypatch.setattr(llm_module, "get_models", lambda kind: {
+        "groq": FakeLLM(structured=raises(error)), "gemini": FakeLLM(structured=gemini),
+    })
+    with pytest.raises(type(error)):
+        get_structured("lite", TripRequest).invoke("hi")
+    with pytest.raises(type(error)):
+        run_with_fallback({"groq": None, "gemini": None},
+                          lambda provider, llm: raises(error)() if provider == "groq" else gemini("run"))
+    assert gemini_calls == []  # retried with feedback by the caller, never handed to another model
 
 
 def test_structured_output_falls_back_to_groq(monkeypatch):

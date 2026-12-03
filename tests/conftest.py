@@ -3,8 +3,12 @@
 import groq
 import httpx
 import pytest
+from langchain_core.exceptions import OutputParserException
 from langchain_core.runnables import RunnableLambda
 from langsmith import utils as langsmith_utils
+from pydantic import ValidationError
+
+from yatra.models import TripRequest
 
 
 class FakeLLM:
@@ -61,6 +65,34 @@ def groq_bad_request(code: str) -> groq.BadRequestError:
     response = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
     message = f"Error code: 400 - {{'error': {{'message': 'failed', 'type': 'invalid_request_error', 'code': '{code}'}}}}"
     return groq.BadRequestError(message, response=response, body={"error": {"code": code}})
+
+
+_GROQ_REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+
+
+def _groq_status(cls, code: int):
+    return cls(f"Error code: {code}", response=httpx.Response(code, request=_GROQ_REQUEST), body=None)
+
+
+# What ChatGroq really raises when Groq is unavailable: langchain-groq 1.2.1 passes the groq SDK's errors
+# through unmapped (only context overflow is wrapped), so these are not LangChain's Model*Error types.
+GROQ_DOWN_ERRORS = [
+    _groq_status(groq.RateLimitError, 429), _groq_status(groq.InternalServerError, 500),
+    _groq_status(groq.InternalServerError, 503),
+    groq.APIConnectionError(request=_GROQ_REQUEST), groq.APITimeoutError(request=_GROQ_REQUEST),
+]
+
+
+def _validation_error() -> ValidationError:
+    try:
+        TripRequest(days="many")
+    except ValidationError as error:
+        return error
+    raise AssertionError("expected a ValidationError")
+
+
+# A bad model reply: the model's own result, retried with feedback, never a reason to switch provider.
+BAD_REPLY_ERRORS = [OutputParserException("not JSON"), groq_bad_request("tool_use_failed"), _validation_error()]
 
 
 GOOGLE_CLIENT_ID = "test-client-id"
