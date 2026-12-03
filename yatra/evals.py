@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from yatra.critic import Problem, check_repeats
 from yatra.itinerary import DayPlan, Itinerary, TripCost
+from yatra.llm import CLARIFY_FALLBACK, FIX_SKIPPED, PROVIDER_FALLBACK, REVIEW_SKIPPED
 from yatra.models import TripRequest, destinations_by_name
 from yatra.tools.transport import Mode, TransportOption, run_search
 
@@ -138,9 +139,35 @@ def baseline_outcome(case: Case, plan: BaselinePlan) -> Outcome:
         texts=plan_texts(itinerary),
         total_min_inr=plan.total_inr, total_max_inr=plan.total_inr,
         flagged_over_budget=plan.fits_budget is False,
-        extra={"destination": plan.destination, "cannot_plan_reason": plan.cannot_plan_reason,
+        extra={"destination": plan.destination, "cannot_plan_reason": plan.cannot_plan_reason, "degraded": [],
                "raw": plan.model_dump(mode="json")},  # the whole output, so a later audit needs no cache
     )
+
+
+# Warnings the app logs when it carries on without a step (graceful in production). In an eval they mean the
+# row measured a weaker run, so it is "degraded": reported, left out of pass rates, re-run on resume.
+DEGRADATIONS = {
+    FIX_SKIPPED: "fix_skipped",
+    REVIEW_SKIPPED: "review_unavailable",
+    CLARIFY_FALLBACK: "clarify_fallback",
+    PROVIDER_FALLBACK: "provider_fallback",  # the run restarted on another provider: models mixed in one case
+}
+# Provider unavailable (rate limit, 5xx, connection, timeout): LangChain's types and the provider SDKs'.
+PROVIDER_ERRORS = {
+    "ModelRateLimitError", "ModelAPIError", "ModelConnectionError", "ModelTimeoutError", "RateLimitError",
+    "APIStatusError", "InternalServerError", "APIConnectionError", "APITimeoutError", "ResourceExhausted",
+    "ServiceUnavailable",
+}
+
+
+def degraded_event(message: str, error_type: str, error_text: str) -> dict | None:
+    """A degradation from one log_failure() warning, or None. Only provider errors count: an unusable model
+    reply is the model's own result and is scored as it is."""
+    # The text before any {placeholder}: PROVIDER_FALLBACK names the provider.
+    event = next((name for template, name in DEGRADATIONS.items() if message.startswith(template.split("{")[0])), None)
+    if event is None or error_type not in PROVIDER_ERRORS:
+        return None
+    return {"event": event, "error": f"{error_type}: {error_text}"[:200]}
 
 
 def critic_findings(problems: list[Problem]) -> list[dict]:
@@ -150,9 +177,11 @@ def critic_findings(problems: list[Problem]) -> list[dict]:
 
 def yatra_outcome(
     values: dict, route: str | None, reached_planner: bool = False, critic_attempts: list[list[dict]] | None = None,
+    applied_fixes: int | None = None, degraded: list[dict] | None = None,
 ) -> Outcome:
     """values: the graph's final state (graph.get_state(config).values). critic_attempts: critic_findings()
-    for each Critic run, in order (attempt 0 = the first draft)."""
+    for each Critic run, in order (attempt 0 = the first draft). applied_fixes: fix calls that returned a new
+    plan (a skipped fix still uses up state["attempts"]). degraded: degraded_event()s seen during the run."""
     itinerary: Itinerary | None = values.get("best_itinerary")
     legs = [leg for leg in (itinerary.outbound, itinerary.return_trip) if leg] if itinerary else []
     return Outcome(
@@ -166,10 +195,12 @@ def yatra_outcome(
         total_max_inr=itinerary.cost.total_max_inr if itinerary else None,
         # Finalize shows every open budget fail to the user (as push-back or under "Please check").
         flagged_over_budget=any(p.check == "budget" and p.severity == "fail" for p in values.get("best_critique", [])),
-        fixes=values.get("attempts", 0) if reached_planner else None,  # None: the Planner never ran (clarify, discover only)
+        # None: the Planner never ran (clarify, discover only)
+        fixes=(values.get("attempts", 0) if applied_fixes is None else applied_fixes) if reached_planner else None,
         extra={"destination": itinerary.destination if itinerary else None,
                "cost_excludes": itinerary.cost.excludes if itinerary else [],
                "critic_attempts": critic_attempts or [],
+               "degraded": degraded or [],
                # The shown plan (finalize shows best_itinerary) still has an LLM-review fail the fixes didn't clear.
                "unresolved_review": any(p.check == "review" and p.severity == "fail"
                                         for p in values.get("best_critique", [])) if itinerary else False,
@@ -384,17 +415,19 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
     audit: hand-checked baseline trains; their tally is printed when there are any."""
     cases = sorted({r["case_id"] for r in rows})
     out = [f"## {header} · n={len(cases)}, single run", "",
-           "| system | passed | clean (passed, no open review) | unresolved review | correct route | over budget (max) | grounding: unverified legs | fares off: curated / vs estimate | unverified text mentions | repeats | avg fixes (Planner cases) | "
+           "| system | passed | clean (passed, no open review) | degraded (excluded from rates) | unresolved review | correct route | over budget (max) | grounding: unverified legs | fares off: curated / vs estimate | unverified text mentions | repeats | avg fixes (Planner cases) | "
            "avg latency s | tokens in / out | errors |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for system in sorted({r["system"] for r in rows}):
         ms = [r["metrics"] for r in rows if r["system"] == system]
         ok = [m for m in ms if not m.get("error")]
+        scored = [m for m in ms if not m.get("degraded")]  # rates: a degraded row measured a weaker run
         fixes = [m["critic_fixes_used"] for m in ok if m.get("critic_fixes_used") is not None]
         out.append("| " + " | ".join([
             system,
-            pct(sum(bool(m.get("passed")) for m in ms), len(ms)),
-            "–" if any(m.get("clean") is None for m in ok) else pct(sum(m["clean"] for m in ok), len(ms)),
+            pct(sum(bool(m.get("passed")) for m in scored), len(scored)),
+            "–" if any(m.get("clean") is None for m in ok) else pct(sum(bool(m.get("clean")) for m in scored), len(scored)),
+            str(len(ms) - len(scored)),
             "–" if any(m.get("unresolved_review") is None for m in ok) else str(sum(m["unresolved_review"] for m in ok)),
             pct(sum(m["correct_route"] for m in ok), len(ms)),
             str(sum(m["over_budget_max"] for m in ok)),
@@ -412,16 +445,17 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
         adjusted = sum(bool(r["metrics"].get("passed")) and not audit_flagged(r, audit) for r in baseline)
         out += ["", f"baseline audit-adjusted pass: {adjusted}/{len(baseline)} (passes whose plan names no train the "
                     "manual audit marks mislabelled or invented; unaudited legs, e.g. flights, are not adjusted)"]
-    out += ["", "| case | system | passed | clean | review open | route | over budget min / max | unverified legs | fares off curated / est. | text mentions | repeats | fixes | "
+    out += ["", "| case | system | passed | clean | degraded | review open | route | over budget min / max | unverified legs | fares off curated / est. | text mentions | repeats | fixes | "
                 "failed checks per critic attempt | latency s | tokens | error |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in sorted(rows, key=lambda r: (r["case_id"], r["system"])):
         m = r["metrics"]
         if m.get("error"):
-            out.append(f"| {r['case_id']} | {r['system']} | ✗ | ✗ | | | | | | | | | | | | {m['error'][:80]} |")
+            out.append(f"| {r['case_id']} | {r['system']} | ✗ | ✗ | | | | | | | | | | | | | {m['error'][:80]} |")
             continue
         out.append(f"| {r['case_id']} | {r['system']} | {'✓' if m['passed'] else '✗'} | "
-                   f"{mark(m.get('clean'))} | {'' if m.get('unresolved_review') is None else 'Y' if m['unresolved_review'] else 'N'} | "
+                   f"{mark(m.get('clean'))} | {', '.join(d['event'] for d in m.get('degraded', []))} | "
+                   f"{'' if m.get('unresolved_review') is None else 'Y' if m['unresolved_review'] else 'N'} | "
                    f"{m['route'] or ''} | "
                    f"{'Y' if m['over_budget_min'] else 'N'} / {'Y' if m['over_budget_max'] else 'N'} | "
                    f"{total([m], 'unverified_legs')} | {total([m], 'unverified_fares')} / {total([m], 'unchecked_fares')} | "
@@ -433,6 +467,10 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
             "backed by our tool data, not proven false (see the manual audit).",
             f"- Fares fail `passed` only on routes with curated fares (±{FARE_TOLERANCE:.0%}); a fare off our distance "
             "estimate, or for a mode we have no data on, is reported (\"vs estimate\") but not failed.",
+            *([f"- Baseline rows copied from run {', '.join(sorted(copied))} (not re-run; same cases and audit)."]
+              if (copied := {r["metrics"]["copied_from"] for r in rows if r["metrics"].get("copied_from")}) else []),
+            "- Degraded rows (a fix or review skipped, or a provider switch, on a provider error) are listed but left "
+            "out of the passed and clean rates; resume re-runs them.",
             "- `passed` counts code checks only; `clean` = passed and no LLM-review finding still open on the shown plan "
             "(yatra only: the baseline has no review, so its clean is –).",
             "- Unverified text mentions (trains or flights named in titles/notes that no leg covers) still fail `passed`.",

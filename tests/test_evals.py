@@ -4,7 +4,7 @@ import pytest
 
 from yatra.critic import Problem
 from yatra.evals import (
-    AuditEntry, audit_flagged,
+    DEGRADATIONS, AuditEntry, audit_flagged, degraded_event,
     BaselineLeg, BaselinePlan, Case, Expect, baseline_outcome, correct_route, critic_findings, failed_checks_text,
     LegClaim, load_audit, load_cases, over_budget, score, summarize, tool_options, unverified_facts, yatra_outcome,
 )
@@ -311,3 +311,134 @@ def test_summary_counts_errors_as_failed():
     assert "n=2, single run" in text
     assert "| baseline | 50% (1/2) |" in text
     assert "yatra is grounded by construction" in text
+
+
+# ---- degraded runs ----
+
+def load_runner():
+    """scripts/ isn't a package: load run_evals.py by path (importing it makes no LLM or DB call)."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("run_evals", Path(__file__).parent.parent / "scripts" / "run_evals.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("message, error_type, event", [
+    ("planner_fix failed; finalizing with the current plan", "ModelRateLimitError", "fix_skipped"),
+    ("Sense review failed; continuing without it", "RateLimitError", "review_unavailable"),
+    ("Agent run on gemini failed; restarting on the next provider", "ModelAPIError", "provider_fallback"),
+    ("planner_fix failed; finalizing with the current plan", "OutputParserException", None),  # the model's own result
+    ("Tool search_trains failed", "ModelRateLimitError", None),  # not a skipped step
+])
+def test_degraded_event(message, error_type, event):
+    found = degraded_event(message, error_type, "429 tokens per minute")
+    assert (found or {}).get("event") == event
+
+
+def test_degradation_log_catches_a_real_log_failure():
+    import logging
+    from langchain_core.exceptions import ModelRateLimitError
+    from yatra.llm import log_failure
+    runner = load_runner()
+    handler, app = runner.DegradationLog(), logging.getLogger("yatra")
+    app.addHandler(handler)
+    try:
+        log_failure(logging.getLogger("yatra.graph.nodes.critic"), "Sense review failed; continuing without it",
+                    ModelRateLimitError("Rate limit reached: tokens per day (TPD)"))
+        log_failure(logging.getLogger("yatra.agents"), "PlannerDraft final answer unusable after 2 attempts",
+                    ValueError("bad json"))
+    finally:
+        app.removeHandler(handler)
+    assert handler.events == [{"event": "review_unavailable",
+                               "error": "ModelRateLimitError: Rate limit reached: tokens per day (TPD)"}]
+
+
+def test_degraded_rows_are_left_out_of_rates():
+    extra = {"latency_s": 1.0, "tokens_in": 1, "tokens_out": 1, "error": None}
+    good = {**score(case(), baseline_outcome(case(), plan())), **extra}
+    rows = [{"case_id": "a", "system": "baseline", "metrics": good},
+            {"case_id": "b", "system": "baseline", "metrics": {**good, "passed": False,
+                                                                "degraded": [{"event": "fix_skipped", "error": "x"}]}}]
+    text = summarize(rows, "t")
+    assert "| baseline | 100% (1/1) | – | 1 |" in text  # passed over the 1 scored row; 1 degraded
+    assert "| b | baseline | ✗ | – | fix_skipped |" in text
+
+
+def test_applied_fixes_replace_the_attempt_counter():
+    values = {"best_itinerary": None, "attempts": 2}  # a skipped fix set attempts to the maximum
+    assert yatra_outcome(values, "plan", reached_planner=True, applied_fixes=1).fixes == 1
+
+
+# ---- reusing an earlier run's baseline ----
+
+def test_summary_says_where_copied_baseline_rows_came_from():
+    extra = {"latency_s": 1.0, "tokens_in": 1, "tokens_out": 1, "error": None}
+    metrics = {**score(case(), baseline_outcome(case(), plan())), **extra, "copied_from": "20261203-2e5efb"}
+    text = summarize([{"case_id": "a", "system": "baseline", "metrics": metrics}], "t")
+    assert "Baseline rows copied from run 20261203-2e5efb" in text
+
+
+@pytest.mark.integration  # Neon, no LLM: copies the stored baseline rows into a throwaway run, then deletes it
+def test_copy_baseline_copies_once_and_keeps_the_rows():
+    import uuid
+
+    from yatra.db import connect
+    runner, run_id = load_runner(), f"test-{uuid.uuid4().hex[:6]}"
+    with connect() as conn:
+        conn.autocommit = True
+        try:
+            assert runner.copy_baseline(conn, "20261203-2e5efb", run_id, ["seniors-shimla", "tight-goa"]) == 2
+            assert runner.copy_baseline(conn, "20261203-2e5efb", run_id, ["seniors-shimla", "tight-goa"]) == 0
+            rows = conn.execute("SELECT a.metrics, b.metrics FROM eval_runs a JOIN eval_runs b USING (case_id, system) "
+                                "WHERE a.run_id = %s AND b.run_id = '20261203-2e5efb'", (run_id,)).fetchall()
+        finally:
+            conn.execute("DELETE FROM eval_runs WHERE run_id = %s", (run_id,))
+    assert len(rows) == 2
+    for copy, original in rows:
+        assert copy.pop("copied_from") == "20261203-2e5efb" and copy == original
+
+
+def degraded_events_from(run) -> list[str]:
+    """The events the eval runner's log handler records while run() goes through a real app path."""
+    import logging
+    handler, app = load_runner().DegradationLog(), logging.getLogger("yatra")
+    app.addHandler(handler)
+    try:
+        run()
+    finally:
+        app.removeHandler(handler)
+    return [e["event"] for e in handler.events]
+
+
+def rate_limited(*args):
+    from langchain_core.exceptions import ModelRateLimitError
+    raise ModelRateLimitError("429 tokens per minute (TPM)")
+
+
+def test_every_degradation_the_app_logs_is_one_the_evals_detect(fake_llm):
+    """Fails if a call site's warning drifts from the shared constant the eval runner matches on."""
+    from langchain_core.messages import HumanMessage
+
+    from tests.test_critic_loop import draft, state_for
+    from yatra.agents import run_with_fallback
+    from yatra.critic import fail
+    from yatra.graph.nodes import clarify as clarify_module
+    from yatra.graph.nodes import critic as critic_module
+    from yatra.graph.nodes import planner as planner_module
+    from yatra.models import TripRequest
+
+    fake_llm(critic_module, structured=rate_limited)
+    fake_llm(planner_module, structured=rate_limited)
+    fake_llm(clarify_module, reply=rate_limited)
+    paths = {
+        "review_unavailable": lambda: critic_module.critic(state_for(draft())),
+        "fix_skipped": lambda: planner_module.planner_fix(state_for(draft(), critique=[fail("pace", "f")], attempts=0)),
+        "clarify_fallback": lambda: clarify_module.clarify({"request": TripRequest(), "messages": [HumanMessage("hi")]}),
+        "provider_fallback": lambda: run_with_fallback(
+            {"gemini": None, "groq": None}, lambda provider, llm: rate_limited() if provider == "gemini" else "ok"),
+    }
+    assert set(paths) == set(DEGRADATIONS.values())  # a new degradation needs a path here
+    for event, run in paths.items():
+        assert degraded_events_from(run) == [event], event

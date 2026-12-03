@@ -14,18 +14,18 @@ from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
     leg_text, light_day_limit,
 )
-from yatra.llm import get_models, get_structured, is_bad_generation, log_failure
+from yatra.llm import FIX_SKIPPED, get_models, get_structured, invoke_with_feedback, log_failure
 from yatra.models import Destination, TripRequest, destinations_by_name
-from yatra.progress import report_step
+from yatra.progress import report, report_step
 from yatra.tools.destinations import DEFAULT_DAYS
 from yatra.tools.transport import (
-    TransportResult, for_model, load_rates, search_flights_tool, search_trains_tool,
+    TransportResult, for_model, load_rates, run_search, search_flights_tool, search_trains_tool,
 )
 
 logger = logging.getLogger(__name__)
 
 PLANNER_MODEL = "flash"  # DESIGN: agents use Flash
-MAX_TOOL_CALLS = 4  # trains and/or flights, with headroom for one retry
+MAX_TOOL_CALLS = 4  # one round: trains and/or flights (a model may repeat a call)
 MAX_FIX_ATTEMPTS = 2  # DESIGN: the Critic sends a plan back at most twice
 
 INTRO = "You plan a day-by-day trip in India for a family or friend group.\n\n"
@@ -43,6 +43,7 @@ The rules still apply:
 RULES = """- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
 - Day 1 starts no earlier than the chosen outbound option's "day1_starts_from" time (arrival plus
   time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
+  If it has "late_arrival": true, day 1 has no activities (an empty list): the family arrives at night.
 - On day {days}, every activity ends by the chosen return option's "last_day_ends_by" (it leaves time for the
   road to the station or airport and the train or flight home); never later than {cutoff}.
 - Don't list the journey as activities: arriving, departing, and transfers between {hubs} and
@@ -117,17 +118,24 @@ def trip_facts(request: TripRequest, destination: Destination, days: int, pace: 
     return {key: value for key, value in facts.items() if value not in (None, [])}
 
 
-def searched_every_tool(tools: list[BaseTool]):
-    """The Planner's enough() check: stop the tool loop once each offered tool has returned results,
-    instead of spending a model call on a plain-text "done". An error answer (e.g. a station name
-    passed as the destination) doesn't count, so the model still gets to correct itself."""
-    wanted = {tool.name for tool in tools}
+TOOL_MODES = {search_trains_tool.name: "train", search_flights_tool.name: "flight"}
 
-    def enough(messages: list[AnyMessage]) -> bool:
-        succeeded = {m.name for m in messages if isinstance(m, ToolMessage) and m.status == "success"}
-        return wanted <= succeeded  # <= on sets: "is a subset of"
 
-    return enough
+def one_round(messages: list[AnyMessage]) -> bool:
+    """The Planner's enough(): stop after the model's first round of tool calls. A later turn only ever
+    wrote a long plain-text plan before the structured answer (eval run 20261203-2e5efb, ~2K tokens)."""
+    return True
+
+
+def missing_searches(
+    tools: list[BaseTool], messages: list[AnyMessage], origin: str, destination: str,
+) -> list[tuple[str, str, TransportResult]]:
+    """(tool name, model text, result) for each offered search with no successful result in messages
+    (skipped, or called with a wrong name). Run in code with the trip's own names. The search reads
+    static data, so calling this again on the same messages gives the same results."""
+    done = {m.name for m in messages if isinstance(m, ToolMessage) and m.status == "success"}
+    return [(tool.name, *run_search(TOOL_MODES[tool.name], origin, destination))
+            for tool in tools if tool.name not in done]
 
 
 def transport_results(messages: list[AnyMessage]) -> list[TransportResult]:
@@ -221,10 +229,17 @@ def planner(state: TripState) -> dict:
     prompt = [SystemMessage(INTRO + SEARCH_STEP + rules), state["messages"][-1]]  # latest message keeps nuance
     tools = tools_for(request)
 
+    def add_missing(messages: list[AnyMessage]) -> list[AnyMessage]:
+        # A plain message, not a made-up tool call: Gemini 3 rejects function calls without its thought signature.
+        found = missing_searches(tools, messages, request.origin, destination.name)
+        for name, _, _ in found:
+            report({"tool": name, "args": {"origin": request.origin, "destination": destination.name}})
+        return [HumanMessage(f"{name} results, searched for you:\n{content}") for name, content, _ in found]
+
     conversation, draft = run_with_fallback(
         get_models(PLANNER_MODEL),
         lambda provider, llm: run_agent_to_schema(
-            provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK, searched_every_tool(tools)
+            provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK, one_round, add_missing,
         ),
     )
     if draft is None or not draft.days:
@@ -233,6 +248,8 @@ def planner(state: TripState) -> dict:
                 "itinerary": None, "planned_request": None}
 
     results = transport_results(conversation)
+    if tools:  # the searches add_missing ran in code (their results aren't tool messages)
+        results += [result for _, _, result in missing_searches(tools, conversation, request.origin, destination.name)]
     # A dict keyed by id drops repeats if the model searched the same thing twice.
     options = list({o.id: o for result in results for o in result.options}.values())
     for result in results:
@@ -278,15 +295,12 @@ def planner_fix(state: TripState) -> dict:
     }
     prompt = [SystemMessage(INTRO + FIX_STEP + rules),
               HumanMessage(json.dumps(work, ensure_ascii=False, separators=(",", ":")))]
-    fixer = get_structured(PLANNER_MODEL, PlannerDraft).with_retry(
-        retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS, wait_exponential_jitter=False,
-    )
     try:
-        draft = fixer.invoke(prompt)
+        draft = invoke_with_feedback(get_structured(PLANNER_MODEL, PlannerDraft), prompt, FINAL_ATTEMPTS)
     except Exception as error:
         # Rate limit on every provider, or still unusable: keep the plan we have. Using up the
         # attempts sends the Critic straight to finalize, which shows the open problems as warnings.
-        log_failure(logger, "planner_fix failed; finalizing with the current plan", error)
+        log_failure(logger, FIX_SKIPPED, error)
         return {"attempts": MAX_FIX_ATTEMPTS}
     if not draft.days:
         logger.warning("planner_fix returned an empty plan; finalizing with the current plan")

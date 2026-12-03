@@ -2,7 +2,7 @@ import pytest
 
 from yatra.models import destinations_by_name
 from yatra.tools.transport import (
-    DistanceEstimate, distance_km, load_cities, load_flight_routes, load_rates,
+    DistanceEstimate, distance_km, for_model, load_cities, load_flight_routes, load_rates,
     load_train_routes, resolve_origin, run_search, search_transport,
 )
 
@@ -142,3 +142,12 @@ def test_flight_estimate_close_to_curated(route):
     estimated_mid = (option.fare_min_inr + option.fare_max_inr) / 2
     curated_mid = (route.fare_min_inr + route.fare_max_inr) / 2
     assert estimated_mid == pytest.approx(curated_mid, rel=TOLERANCE)
+
+
+def test_mandovi_express_is_verified_and_arrives_late():
+    """Checked by the author: 10103 dep CSMT 07:10, arr Madgaon 21:45 (travelkhana); return 10104 (erail)."""
+    [route] = [r for r in load_train_routes() if r.number == "10103"]
+    assert route.unsure == ["fares_inr"] and route.source
+    option = search_transport("train", "Mumbai", dest("Goa")).options[0]
+    assert option.return_name == "Mandovi Express (10104)"
+    assert for_model(option).get("late_arrival") is True  # ~21:45 arrival: day 1 stays empty

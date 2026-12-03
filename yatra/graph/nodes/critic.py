@@ -3,6 +3,7 @@ fix call or to finalize, which writes the one reply the user sees."""
 
 import json
 import logging
+import re
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
@@ -11,7 +12,7 @@ from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem, chec
 from yatra.graph.nodes.planner import MAX_FIX_ATTEMPTS, find_destination, format_itinerary
 from yatra.graph.state import TripState
 from yatra.itinerary import Itinerary
-from yatra.llm import get_structured, log_failure
+from yatra.llm import REVIEW_SKIPPED, get_structured, log_failure
 from yatra.models import Destination, TripRequest
 from yatra.progress import report_step
 
@@ -28,8 +29,10 @@ Report a finding only if it is clearly wrong, in one of these ways:
 - travel within a day that cannot work in the time given;
 - an accessibility claim (wheelchair access, step-free, "flat", "no stairs", lifts) that the destination
   notes below don't state.
-Don't comment on cost, transport choice, taste or style. Each finding names the day number and copies
-the activity title exactly. If the plan is fine, return an empty list.
+Report only concrete problems: one that contradicts the destination facts below, timing that cannot work,
+or a seasonal closure. Don't guess: if you would need "may", "likely", "usually" or "can be" to say it,
+leave it out. Don't comment on cost, transport choice, taste or style. Each finding names the day number
+and copies the activity title exactly. If the plan is fine, return an empty list.
 
 Destination and trip (JSON):
 {facts}"""
@@ -50,16 +53,29 @@ def count_fails(problems: list[Problem]) -> int:
     return sum(1 for p in problems if p.severity == "fail")  # sum of 1s = how many match
 
 
+def rank(problems: list[Problem]) -> tuple[int, int]:
+    """Lower is better: code-check fails first (facts and our own rules), then LLM-review fails (judgement)."""
+    review = sum(1 for p in problems if p.severity == "fail" and p.check == "review")
+    return count_fails(problems) - review, review
+
+
+# A guess, not a fact: the user checks it ("Please check") instead of the fix call acting on it. Only lowercase
+# "may": "May" is the month. shortcut: a word list misses other hedges; extend it from eval findings.
+HEDGE = re.compile(r"\b(?:may|[Mm]ight|[Ll]ikely|[Uu]sually|[Cc]an be|[Pp]ossibly|[Pp]robably)\b")
+
+
 def to_problem(finding: ReviewFinding, itinerary: Itinerary) -> Problem:
-    """A finding that names a real day and activity can be fixed: a fixable fail. A vague one
-    (no day, or an activity not in the plan) gives the fix call nothing to act on: a warning."""
+    """A finding that names a real day and activity can be fixed: a fixable fail, unless it is hedged
+    (a warning that keeps its place). A vague one (no day, or an activity not in the plan) gives the fix
+    call nothing to act on: a warning."""
     day = next((d for d in itinerary.days if d.day == finding.day), None)  # next(..., None): first match or None
     wanted = (finding.activity or "").strip().lower()
     named = day is not None and wanted != "" and any(
         wanted in a.title.lower() or a.title.lower() in wanted for a in day.activities
     )
     if named:
-        return fail("review", f"Day {finding.day}: '{finding.activity}': {finding.problem}")
+        message = f"Day {finding.day}: '{finding.activity}': {finding.problem}"
+        return warn("review", message) if HEDGE.search(finding.problem) else fail("review", message)
     return warn("review", finding.problem)
 
 
@@ -81,7 +97,7 @@ def review(itinerary: Itinerary, request: TripRequest, destination: Destination)
     except Exception as error:
         # Rate limit on every provider (Groq's tokens-per-minute during retries), or an unusable reply:
         # the code checks already passed, so finish without the review rather than fail the plan.
-        log_failure(logger, "Sense review failed; continuing without it", error)
+        log_failure(logger, REVIEW_SKIPPED, error)
         return [warn("review", "The sense check was unavailable this time.")]
     return [to_problem(finding, itinerary) for finding in result.findings]
 
@@ -95,9 +111,9 @@ def critic(state: TripState) -> dict:
     if count_fails(problems) == 0:  # the review costs an LLM call: only on plans the code accepts
         problems += review(itinerary, request, destination)
 
-    # Keep the attempt with the fewest fails: a fix can make things worse.
+    # Keep the best attempt (a fix can make things worse); on a tie the later one, which answered more feedback.
     best, best_problems = state.get("best_itinerary"), state.get("best_critique", [])
-    if best is None or count_fails(problems) < count_fails(best_problems):
+    if best is None or rank(problems) <= rank(best_problems):
         best, best_problems = itinerary, problems
     return {"critique": problems, "best_itinerary": best, "best_critique": best_problems}
 

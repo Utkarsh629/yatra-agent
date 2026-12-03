@@ -47,12 +47,14 @@ class TrainRoute(BaseModel):
     number: str
     slot: Slot
     return_slot: Slot | None = None  # the return train's rough departure from the station; None = not known yet
+    return_number: str | None = None  # the return train's number (usually number +/- 1); None = not known yet
     hours: float = Field(gt=0)
     fares_inr: dict[TrainClass, int]
     # Set (with the reason) when the rail path is far from the straight line to the town, so the
     # distance estimate can't be expected to match; the calibration test skips the route and says why.
     calibration_excluded: str | None = None
     unsure: list[str] = []
+    source: str | None = None  # where the fields not in unsure were checked
 
 
 class FlightRoute(BaseModel):
@@ -149,6 +151,7 @@ LONG_JOURNEY_HOURS = 8  # a no-slot journey (incl. road) longer than this is ass
 OVERNIGHT_DEPARTURE_HOUR = 21
 SETTLE_IN_HOURS = 1
 MID_MORNING_MINUTES = 10 * 60  # earliest day-1 start after an overnight journey (10:00)
+LATE_ARRIVAL_MINUTES = 20 * 60  # earliest day-1 start this late or later: day 1 has no activities
 
 
 class TransportOption(BaseModel):
@@ -166,6 +169,8 @@ class TransportOption(BaseModel):
     check_live_url: str
     last_mile: LastMile | None = None
     return_slot: Slot | None = None  # curated trains only, when known: the return train's departure from the hub
+    # Curated trains: the name shown for the way back (the outbound number is wrong for it); None = same as name.
+    return_name: str | None = None
 
 
 class TransportResult(BaseModel):
@@ -257,6 +262,7 @@ class StaticRoutes:
                         destination,
                     ),
                     return_slot=r.return_slot,
+                    return_name=f"{r.train} ({r.return_number})" if r.return_number else r.train,
                 )
                 for r in self.trains if r.origin == origin.name and r.destination == destination.name
                 for travel_class, fare in r.fares_inr.items()  # one option per class
@@ -470,7 +476,10 @@ def for_model(option: TransportOption) -> dict:
     if option.last_mile:
         compact["then_road_hours"] = option.last_mile.hours
     overnight, _, earliest = day_one_start(option)
-    compact["day1_starts_from"] = clock(earliest)
+    if earliest >= LATE_ARRIVAL_MINUTES:
+        compact["late_arrival"] = True  # an evening start invites a past-midnight activity, which fails validation
+    else:
+        compact["day1_starts_from"] = clock(earliest)
     compact["last_day_ends_by"] = clock(last_day_end(option))  # if chosen for the way back
     if overnight:
         compact["overnight"] = True

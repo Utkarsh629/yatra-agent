@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, AnyMessage, SystemMessage
 
 from yatra.graph.router import Detail, missing_details
 from yatra.graph.state import TripState
-from yatra.llm import get_llm, log_failure
+from yatra.llm import CLARIFY_FALLBACK, get_llm, log_failure
 from yatra.models import TripRequest
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def clarify(state: TripState) -> dict:
         question = reply.text.strip()  # .text joins Gemini 3's content blocks into plain text
     except Exception as error:
         # Any failure (rate limit, network, bad key) still leaves the user with a good question.
-        log_failure(logger, "Clarify LLM call failed; using the fixed question", error)
+        log_failure(logger, CLARIFY_FALLBACK, error)
         question = ""
     if not question:
         question = QUESTIONS[detail]

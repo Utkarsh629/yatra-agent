@@ -169,3 +169,50 @@ def test_embed_in_chunks_raises_on_a_failed_chunk():
     with pytest.raises(ModelRateLimitError):
         embed_in_chunks(FakeEmbeddings(fail_on_call=2), ["a"] * 120, 50, 61, report=lines.append, sleep=lambda s: None)
     assert lines == ["embedded 50/120…"]  # nothing returned, so the caller never writes
+
+
+# ---- a retry tells the model what was wrong ----
+
+def test_retry_sends_the_validation_error_back():
+    """Eval run 20261203-2e5efb, tight-goa: the same prompt again replays the same bad answer from the LLM cache
+    (and gives the model nothing new), so the retry adds the error. Not the completion: it's long."""
+    from langchain_core.messages import HumanMessage
+    from langchain_core.runnables import RunnableLambda
+
+    from yatra.llm import invoke_with_feedback
+    prompts = []
+
+    def answer(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            raise OutputParserException('Failed to parse PlannerDraft from completion {"days": "LONG"}. Got: 1 validation '
+                                        "error for PlannerDraft\ndays.0.activities.0\n  Night walk: ends at 00:30, not after its start 23:30")
+        return "ok"
+
+    assert invoke_with_feedback(RunnableLambda(answer), [HumanMessage("plan")], attempts=2) == "ok"
+    assert len(prompts[1]) == 2 and prompts[0] == [HumanMessage("plan")]
+    retry = prompts[1][-1].content
+    assert "ends at 00:30, not after its start 23:30" in retry and "LONG" not in retry
+
+
+def test_retry_gives_up_and_skips_other_errors():
+    from langchain_core.runnables import RunnableLambda
+
+    from yatra.llm import invoke_with_feedback
+    calls = []
+
+    def bad(prompt):
+        calls.append(prompt)
+        raise OutputParserException("still bad")
+
+    with pytest.raises(OutputParserException):
+        invoke_with_feedback(RunnableLambda(bad), [], attempts=2)
+    assert len(calls) == 2
+
+    def down(prompt):
+        calls.append(prompt)
+        raise RuntimeError("429")
+
+    with pytest.raises(RuntimeError):
+        invoke_with_feedback(RunnableLambda(down), [], attempts=2)
+    assert len(calls) == 3  # a rate limit isn't retried here

@@ -92,8 +92,15 @@ def check_budget(
         return [fail("budget", f"The plan costs about ₹{low:,} {unit}, over the budget of ₹{budget:,}. "
                                f"Choose cheaper transport options.")]
     if high > budget:
-        return [warn("budget", f"The plan costs ₹{low:,}–{high:,} {unit}; at the higher fares it goes over "
-                               f"the budget of ₹{budget:,}.")]
+        # Fixable when one saved option, both ways, stays under the budget even at its highest fare.
+        safest = min(options, key=lambda o: leg_cost(o)[1])
+        safe_cost = trip_cost(destination, people, days, safest, safest)
+        safe_high = safe_cost.per_person_max_inr if per_person_budget is not None else safe_cost.total_max_inr
+        over = f"The plan costs ₹{low:,}–{high:,} {unit}; at the higher fares it goes over the budget of ₹{budget:,}."
+        if safe_high <= budget:
+            label = f"{safest.name} {safest.travel_class or ''}".strip()
+            return [fail("budget", f"{over} Choose cheaper transport: {label} both ways keeps it at most ₹{safe_high:,}.")]
+        return [warn("budget", over)]
     return []
 
 

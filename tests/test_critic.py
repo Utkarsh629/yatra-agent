@@ -70,10 +70,21 @@ def test_no_options_at_all_is_a_warning():
 
 # ---- budget ----
 
-def test_budget_straddling_the_fare_range_warns():
+def test_straddling_the_budget_is_fixable_when_a_cheaper_option_fits_at_its_highest_fare():
+    """Eval run 20261203-2e5efb, seniors-udaipur: flights at ₹90,000–1,30,000 against ₹1,10,000 only warned."""
     request = TripRequest(days=3, group_size=2, budget_total_inr=40_000)
     plan = itinerary(outbound="flight", back="flight", request=request)  # ₹16,500–26,500 per person
-    assert checks(check_budget(plan, request, HILLPUR, OPTIONS)) == [("warn", "budget")]
+    [problem] = check_budget(plan, request, HILLPUR, OPTIONS)
+    assert (problem.severity, problem.fixable) == ("fail", True)
+    assert "₹33,000–53,000 for the group" in problem.message
+    assert "Test Mail 3A" in problem.message and "₹19,080" in problem.message  # the train both ways stays under
+
+
+def test_straddling_the_budget_warns_with_the_range_when_nothing_cheaper_fits():
+    request = TripRequest(days=3, group_size=2, budget_total_inr=40_000)
+    plan = itinerary(outbound="flight", back="flight", request=request, options=[FLIGHT])
+    [problem] = check_budget(plan, request, HILLPUR, [FLIGHT])
+    assert problem.severity == "warn" and "₹33,000–53,000 for the group" in problem.message
 
 
 def test_over_budget_with_a_cheaper_option_is_fixable():
@@ -327,6 +338,19 @@ def test_planner_is_told_the_day_one_start_the_critic_checks(leg, starts_from, o
     on_time = [DayPlan(day=1, title="Day 1", activities=[act(starts_from, "13:00")]), *easy_days(3)[1:]]
     plan = itinerary(days=on_time, outbound=leg.id, back=leg.id, request=request, options=[leg])
     assert check_arrival_day(plan, request) == []  # starting exactly then passes
+
+
+def test_a_late_arrival_tells_the_planner_to_leave_day_one_empty():
+    """Eval run 20261203-2e5efb, tight-goa: Mandovi Express arriving ~21:45 gave day 1 a 23:00 start, and the
+    model squeezed in a 23:30-00:30 walk that failed validation and lost the whole plan."""
+    late = TRAIN.model_copy(update={"slot": "morning", "hours": 14.6, "last_mile": None})  # 07:00 + 14.6 h = 21:36
+    shown = for_model(late)
+    assert shown["late_arrival"] is True and "day1_starts_from" not in shown
+    assert "late_arrival" not in for_model(TRAIN)
+    request = TripRequest(days=3, group_size=4)
+    empty_day_one = [DayPlan(day=1, title="Arrival", activities=[]), *easy_days(3)[1:]]
+    plan = itinerary(days=empty_day_one, outbound=late.id, back=late.id, request=request, options=[late])
+    assert check_arrival_day(plan, request) == []
 
 
 # ---- repeats: the same place or activity on several days ----

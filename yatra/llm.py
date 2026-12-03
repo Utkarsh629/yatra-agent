@@ -12,6 +12,7 @@ from langchain_core.exceptions import (
     ModelAPIError, ModelConnectionError, ModelRateLimitError, ModelTimeoutError, OutputParserException,
 )
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
@@ -113,6 +114,25 @@ def is_bad_generation(error: BaseException) -> bool:
     return isinstance(error, groq.BadRequestError) and any(code in str(error) for code in BAD_GENERATION_CODES)
 
 
+RETRY_ERROR_CHARS = 600  # enough for a few validation errors; the prompt stays small (Groq ~8K tokens/min)
+
+
+def invoke_with_feedback(runnable: Runnable, messages: list, attempts: int, config: dict | None = None):
+    """invoke, and on an unusable reply try again with the error added to the prompt. Resending the same
+    prompt would give the model nothing new, and with LLM_CACHE on it replays the same bad answer.
+    Other errors (rate limits etc.) raise at once, for the caller's fallback."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return runnable.invoke(messages, config=config)
+        except Exception as error:
+            if attempt == attempts or not is_bad_generation(error):
+                raise
+            # LangChain's parse error quotes the whole completion before "Got:"; keep just the reason.
+            reason = str(error).split(". Got: ", 1)[-1][:RETRY_ERROR_CHARS]
+            messages = [*messages, HumanMessage(f"Your last answer could not be used: {reason}\nAnswer again, fixing that.")]
+    raise AssertionError("unreachable: attempts >= 1")
+
+
 def get_embeddings() -> GoogleGenerativeAIEmbeddings:
     # Reads GOOGLE_API_KEY from the environment. Cosine distance (<=>) ignores vector length,
     # so search works whether or not the model normalizes truncated vectors.
@@ -150,6 +170,14 @@ def document_text(title: str, text: str) -> str:
 
 def query_text(query: str) -> str:
     return f"task: search result | query: {query}"
+
+
+# Warnings for "carried on without a step" (graceful in production). The eval runner reads them to mark a
+# row degraded (yatra/evals.py DEGRADATIONS), so the app and the evals share these exact strings.
+FIX_SKIPPED = "planner_fix failed; finalizing with the current plan"
+REVIEW_SKIPPED = "Sense review failed; continuing without it"
+CLARIFY_FALLBACK = "Clarify LLM call failed; using the fixed question"
+PROVIDER_FALLBACK = "Agent run on {provider} failed; restarting on the next provider"
 
 
 def log_failure(logger: logging.Logger, message: str, error: BaseException) -> None:

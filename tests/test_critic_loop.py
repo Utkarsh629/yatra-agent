@@ -76,6 +76,28 @@ def test_vague_review_finding_is_a_warning(day, activity):
     assert to_problem(finding, itinerary).severity == "warn"
 
 
+# Findings from eval run 20261203-2e5efb (seniors-haridwar, shimla-kalka, seniors-udaipur).
+@pytest.mark.parametrize("problem, severity", [
+    ("Ropeway stations usually involve stairs or a steep approach, unsuitable for Dad.", "warn"),
+    ("Ropeway access likely requires stairs, making it unsuitable for Dad.", "warn"),
+    ("The walk may include stairs and uneven terrain.", "warn"),
+    ("Crowded market aisles can be difficult for Dad.", "warn"),
+    ("Snow-play area is not available in May; unsuitable for the travel month.", "fail"),  # May the month
+    ("The temple is on a hill with many steps and no wheelchair access.", "fail"),
+    ("It is unlikely to be open: it closes from July to September.", "fail"),  # "unlikely" isn't "likely"
+])
+def test_a_hedged_review_finding_is_a_warning_with_its_place(problem, severity):
+    finding = ReviewFinding(day=1, activity="Mall Road walk", problem=problem)
+    result = to_problem(finding, state_for(draft())["itinerary"])
+    assert result.severity == severity
+    assert result.message == f"Day 1: 'Mall Road walk': {problem}"  # the user sees where, under "Please check"
+
+
+def test_review_asks_for_concrete_facts():
+    from yatra.graph.nodes.critic import REVIEW_INSTRUCTIONS
+    assert "Don't guess" in REVIEW_INSTRUCTIONS
+
+
 def test_failed_review_call_becomes_a_warning(fake_llm):
     def rate_limited(prompt):
         raise RuntimeError("429 tokens per minute")
@@ -92,6 +114,26 @@ def test_best_attempt_is_kept_when_a_fix_gets_worse(fake_llm):
                       best_itinerary=earlier["itinerary"], best_critique=[fail("transport", "one")])
     result = critic(worse)
     assert result["best_itinerary"] is earlier["itinerary"]
+
+
+def test_a_code_fail_ranks_worse_than_a_review_fail(fake_llm):
+    """Eval run 20261203-2e5efb, seniors-shimla: fix 1 removed a repeat (code fail) but got a review finding;
+    with fails counted alike the tie kept the earlier plan, so the user saw the repeat."""
+    finding = ReviewFinding(day=1, activity="Mall Road walk", problem="Viceregal Lodge has stairs.")
+    fake_llm(critic_module, structured=lambda prompt: Review(findings=[finding]))
+    earlier = state_for(draft())["itinerary"]
+    fixed = state_for(draft(), best_itinerary=earlier, best_critique=[fail("repeat", "Mall Road on days 1, 2 and 5")])
+    result = critic(fixed)
+    assert result["best_itinerary"] is fixed["itinerary"]
+    assert [p.check for p in result["best_critique"]] == ["review"]
+
+
+def test_a_tie_keeps_the_later_attempt(fake_llm):
+    finding = ReviewFinding(day=1, activity="Mall Road walk", problem="Too steep.")
+    fake_llm(critic_module, structured=lambda prompt: Review(findings=[finding]))
+    earlier = state_for(draft())["itinerary"]
+    later = state_for(draft(), best_itinerary=earlier, best_critique=[fail("review", "Day 1: snow in May")])
+    assert critic(later)["best_itinerary"] is later["itinerary"]  # it answered more feedback
 
 
 # ---- planner_fix: one call, the saved options, the real fare ----
@@ -112,6 +154,23 @@ def test_fix_sees_problems_and_every_saved_option_and_gets_the_real_fare(fake_ll
     assert all(option.id in sent for option in OPTIONS)
     assert result["itinerary"].outbound.fare_min_inr == SL.fare_min_inr  # the tool's fare, from the saved list
     assert result["attempts"] == 1
+
+
+def test_option_ids_match_whatever_the_case():
+    """Eval run 20261203-2e5efb, seniors-haridwar: the model wrote '...-3A' for '...-3a' (it sees class "3A")."""
+    itinerary = build_itinerary(draft(outbound=THREE_A.id.upper(), back=f" {THREE_A.id.replace('3a', '3A')} "),
+                                OPTIONS, SHIMLA, TRIP)
+    assert itinerary.outbound is THREE_A and itinerary.return_trip.id == THREE_A.id
+
+
+def test_the_return_leg_shows_the_return_train():
+    """One curated option covers both ways; the outbound train's number is wrong for the way back."""
+    with_number = THREE_A.model_copy(update={"name": "Mandovi Express (10103)", "return_name": "Mandovi Express (10104)"})
+    unknown = THREE_A.model_copy(update={"name": "Kalka Mail (12311)", "return_name": "Kalka Mail"})
+    for option, back in ((with_number, "Mandovi Express (10104)"), (unknown, "Kalka Mail")):
+        itinerary = build_itinerary(draft(outbound=option.id, back=option.id), [option], SHIMLA, TRIP)
+        assert (itinerary.outbound.name, itinerary.return_trip.name) == (option.name, back)
+        assert itinerary.return_trip.fare_min_inr == option.fare_min_inr  # the same option otherwise
 
 
 def test_fix_with_an_invented_id_is_dropped_again(fake_llm):

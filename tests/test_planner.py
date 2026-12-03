@@ -66,7 +66,7 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
     assert itinerary.outbound.fare_min_inr == 620  # the tool's fare, not anything the model wrote
     assert itinerary.return_trip is None  # the invented id was dropped
     assert itinerary.cost.excludes == ["return transport: no data"]
-    assert len(result["transport_options"]) == 3  # SL, 3A, 2A, kept for the fix step
+    assert len([o for o in result["transport_options"] if o.mode == "train"]) == 3  # SL, 3A, 2A, kept for the fix step
     assert result["planned_request"] == SHIMLA_TRIP
     assert "messages" not in result  # the Planner stores the plan; finalize writes the reply
     assert result["attempts"] == 0 and result["best_itinerary"] is None  # a fresh critique history
@@ -75,6 +75,36 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
     assert "Kalka Mail (12311), 3A, departs overnight" in reply
     assert "11:00–13:00 Mall Road walk (easy, suits Dad)" in reply
     assert "last day ends by 16:00" in reply
+
+
+def test_one_round_of_searches_then_code_runs_the_skipped_mode(fake_llm):
+    """Eval run 20261203-2e5efb: offered both tools, the model searched trains only, then spent a ~2K-token
+    plain-text plan before the structured answer. Now: one round, and code searches flights itself."""
+    replies = iter([search_call("search_trains", "Mumbai", "Goa")])  # a 2nd model turn would raise StopIteration
+    finals = []
+
+    def final(prompt):
+        finals.append(prompt)
+        return two_day_draft("train-mumbai-goa-10103-sl", "train-mumbai-goa-10103-sl")
+
+    fake_llm(planner_module, reply=lambda prompt: next(replies), structured=final)
+    result = run_planner(TripRequest(origin="Mumbai", destination="Goa", days=2, group_size=2))
+    added = [m.content for m in finals[0] if isinstance(m, HumanMessage) and "search_flights" in m.content]
+    assert len(added) == 1 and '"options"' in added[0]  # the flight results reach the model
+    assert {o.mode for o in result["transport_options"]} == {"train", "flight"}  # and the saved options
+
+
+def test_no_code_search_for_a_mode_the_model_already_searched(fake_llm):
+    replies = iter([AIMessage("", tool_calls=[
+        {"name": "search_trains", "args": {"origin": "Delhi", "destination": "Shimla"}, "id": "1", "type": "tool_call"},
+        {"name": "search_flights", "args": {"origin": "Delhi", "destination": "Shimla"}, "id": "2", "type": "tool_call"},
+    ])])
+    finals = []
+    fake_llm(planner_module, reply=lambda prompt: next(replies),
+             structured=lambda prompt: finals.append(prompt) or two_day_draft(KALKA_MAIL_3A, KALKA_MAIL_3A))
+    result = run_planner(SHIMLA_TRIP)
+    assert not any(isinstance(m, HumanMessage) and "searched for you" in m.content for m in finals[0])
+    assert len({o.id for o in result["transport_options"]}) == len(result["transport_options"])  # no repeats
 
 
 def test_nearby_origin_label_reaches_the_plan(fake_llm):
@@ -233,6 +263,7 @@ def test_return_flight_link_searches_destination_to_origin():
 def test_prompt_states_the_day_one_limits_as_numbers(pace, light_max):
     rules = rules_only(TripRequest(destination="Goa", days=4, group_size=4, pace=pace))
     assert '"day1_starts_from"' in rules  # each option carries its own start time (see test_critic)
+    assert '"late_arrival": true, day 1 has no activities' in rules
     assert f"day 1 has at most {light_max} activities" in rules
 
 

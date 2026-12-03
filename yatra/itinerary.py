@@ -214,16 +214,21 @@ def attach_options(
 ) -> tuple[TransportOption | None, TransportOption | None]:
     """Swap the draft's option ids for the real options the tools returned. An id the tools
     never returned (a model slip) is dropped, so a made-up fare can never reach the plan."""
-    by_id = {option.id: option for option in options}
+    # Case and spaces ignored: the model sees class "3A" and sometimes writes it into the id ("...-3A" for "...-3a").
+    by_id = {option.id.lower(): option for option in options}
 
     def find(option_id: str | None) -> TransportOption | None:
         if option_id is None:
             return None
-        if option_id not in by_id:
+        key = option_id.strip().lower()
+        if key not in by_id:
             logger.warning("Dropped transport option %r: not in the search results", option_id)
-        return by_id.get(option_id)  # dict.get returns None for a missing key
+        return by_id.get(key)  # dict.get returns None for a missing key
 
-    return find(draft.outbound_option_id), find(draft.return_option_id)
+    back = find(draft.return_option_id)
+    if back is not None and back.return_name:
+        back = back.model_copy(update={"name": back.return_name})  # the same option, named for the way back
+    return find(draft.outbound_option_id), back
 
 
 def build_itinerary(

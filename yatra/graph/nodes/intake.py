@@ -6,7 +6,7 @@ from datetime import date
 from langchain_core.messages import AnyMessage, SystemMessage
 
 from yatra.graph.state import TripState
-from yatra.llm import get_structured, is_bad_generation
+from yatra.llm import get_structured, invoke_with_feedback, is_bad_generation
 from yatra.models import TripRequest
 
 logger = logging.getLogger(__name__)
@@ -48,14 +48,9 @@ def build_prompt(previous: TripRequest, messages: list[AnyMessage], today: date)
 def intake(state: TripState) -> dict:
     """LangGraph node: returns only the keys it changes ({"request": ...})."""
     previous = state.get("request") or TripRequest()
-    # No wait between retries: a malformed reply isn't a rate limit, so backing off doesn't help.
-    extractor = get_structured(INTAKE_MODEL, TripRequest).with_retry(
-        retry_if_exception_type=is_bad_generation,  # a function works here too, not just exception types
-        stop_after_attempt=MAX_ATTEMPTS,
-        wait_exponential_jitter=False,
-    )
     try:
-        request = extractor.invoke(build_prompt(previous, state["messages"], date.today()))
+        request = invoke_with_feedback(get_structured(INTAKE_MODEL, TripRequest),
+                                       build_prompt(previous, state["messages"], date.today()), MAX_ATTEMPTS)
     except Exception as error:
         if not is_bad_generation(error):
             raise  # a real failure (bad key, every provider down) should surface

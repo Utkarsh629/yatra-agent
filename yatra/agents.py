@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolCal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
-from yatra.llm import FALLBACK_ERRORS, is_bad_generation, log_failure, structured
+from yatra.llm import FALLBACK_ERRORS, PROVIDER_FALLBACK, invoke_with_feedback, is_bad_generation, log_failure, structured
 from yatra.progress import report
 
 logger = logging.getLogger(__name__)
@@ -73,18 +73,20 @@ def run_tool_agent(
 def run_agent_to_schema[S: BaseModel](
     provider: str, llm: BaseChatModel, tools: list[BaseTool], prompt: list[AnyMessage],
     max_tool_calls: int, schema: type[S], final_ask: str, enough: Enough | None = None,
+    complete: Callable[[list[AnyMessage]], list[AnyMessage]] | None = None,
 ) -> tuple[list[AnyMessage], S | None]:
     """One full agent run on one model: the tool loop, then a structured final answer.
+    complete(conversation): messages to add after the tool loop, before the final answer.
     The final answer uses the same model (no per-call fallback), so providers never mix in one run.
     Returns (conversation, result); result is None if the model's answer stayed unusable."""
     # No tools (e.g. the Planner without an origin): skip the loop, go straight to the answer.
     conversation = run_tool_agent(llm, tools, prompt, max_tool_calls, enough) if tools else list(prompt)
-    finisher = structured(provider, llm, schema).with_retry(
-        retry_if_exception_type=is_bad_generation, stop_after_attempt=FINAL_ATTEMPTS,
-        wait_exponential_jitter=False,
-    )
+    if complete is not None:
+        conversation += complete(conversation)
     try:
-        return conversation, finisher.invoke([*conversation, HumanMessage(final_ask)])
+        return conversation, invoke_with_feedback(
+            structured(provider, llm, schema), [*conversation, HumanMessage(final_ask)], FINAL_ATTEMPTS,
+        )
     except Exception as error:
         if not is_bad_generation(error):
             raise  # rate limits etc. reach run_with_fallback, which restarts on the next provider
@@ -106,5 +108,5 @@ def run_with_fallback[T](models: dict[str, BaseChatModel], run: Callable[[str, B
         except FALLBACK_ERRORS as error:
             if attempt == len(providers):
                 raise  # no provider left
-            log_failure(logger, f"Agent run on {provider} failed; restarting on the next provider", error)
+            log_failure(logger, PROVIDER_FALLBACK.format(provider=provider), error)
     raise AssertionError("unreachable: the loop returns or raises")

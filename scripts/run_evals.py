@@ -2,9 +2,11 @@
 and print a markdown summary.
 
 Run: uv run python scripts/run_evals.py --system both --cases shimla-kalka,missing-budget --provider groq
-Resume a run (skips cases already stored without an error): add --run-id <id printed at the start>."""
+Resume a run (skips cases already stored without an error or a degradation): add --run-id <id printed at the start>.
+Reuse an earlier run's baseline rows instead of re-running the baseline: add --copy-baseline-from <run id>."""
 
 import argparse
+import logging
 import os
 import re
 import subprocess
@@ -23,12 +25,12 @@ from psycopg.types.json import Jsonb
 from yatra.config import setup_logging
 from yatra.db import connect
 from yatra.evals import (
-    BASELINE_PROMPT, BaselinePlan, Case, baseline_outcome, critic_findings, load_audit, load_cases, score, summarize,
-    yatra_outcome,
+    BASELINE_PROMPT, BaselinePlan, Case, baseline_outcome, critic_findings, degraded_event, load_audit, load_cases,
+    score, summarize, yatra_outcome,
 )
 from yatra.events import to_events
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
-from yatra.llm import PROVIDERS, get_structured, is_bad_generation
+from yatra.llm import PROVIDERS, get_structured, invoke_with_feedback
 
 RATE_LIMIT_RETRIES = 3
 DEFAULT_WAIT_S = 60.0  # when the error has no retry-after header
@@ -73,21 +75,39 @@ def with_rate_limit_retries(run):
             time.sleep(wait)
 
 
+class DegradationLog(logging.Handler):
+    """Collects the app's "carried on without a step" warnings while one case runs (see evals.DEGRADATIONS).
+    log_failure() logs them as ("%s (%s: %s)", message, error type, first line of the error)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.events: list[dict] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if isinstance(record.args, tuple) and len(record.args) == 3:
+            event = degraded_event(*(str(a) for a in record.args))
+            if event:
+                self.events.append(event)
+
+
 def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
     graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))  # fresh state each attempt; no Neon checkpoints
     config = {"configurable": {"thread_id": f"eval-{case.id}-{uuid.uuid4().hex[:6]}"}, "callbacks": [usage]}
 
-    reached_planner, critic_attempts = False, []
+    reached_planner, critic_attempts, applied_fixes = False, [], 0
 
     def tapped(chunks):
-        """Passes the stream through, noting the Planner and each Critic run's findings (state keeps only the last)."""
-        nonlocal reached_planner
+        """Passes the stream through, noting the Planner, each Critic run's findings (state keeps only the last)
+        and each fix that returned a new plan (a skipped fix only uses up the attempts)."""
+        nonlocal reached_planner, applied_fixes
         for mode, chunk in chunks:
             if mode == "updates":
                 for node, update in chunk.items():
                     reached_planner |= node == "planner"
                     if node == "critic":
                         critic_attempts.append(critic_findings((update or {}).get("critique", [])))
+                    if node == "planner_fix" and (update or {}).get("itinerary") is not None:
+                        applied_fixes += 1
             yield mode, chunk
 
     def turn(text: str) -> str | None:
@@ -99,24 +119,40 @@ def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
                 route = item["data"]
         return route
 
-    route = turn(case.message)
-    values = graph.get_state(config).values
-    if route == "discover" and values.get("candidates"):  # non-interactive: take the first pick
-        turn(f"Let's go with {values['candidates'][0].name}")
+    degradations = DegradationLog()
+    app_logger = logging.getLogger("yatra")
+    app_logger.addHandler(degradations)
+    try:
+        route = turn(case.message)
         values = graph.get_state(config).values
-    return yatra_outcome(values, route, reached_planner, critic_attempts)
+        if route == "discover" and values.get("candidates"):  # non-interactive: take the first pick
+            turn(f"Let's go with {values['candidates'][0].name}")
+            values = graph.get_state(config).values
+    finally:
+        app_logger.removeHandler(degradations)
+    return yatra_outcome(values, route, reached_planner, critic_attempts, applied_fixes, degradations.events)
 
 
 def run_baseline(case: Case, usage: UsageMetadataCallbackHandler):
     # The same one retry on an unparseable reply that Intake gets.
-    llm = get_structured("flash", BaselinePlan).with_retry(
-        retry_if_exception_type=is_bad_generation, stop_after_attempt=2, wait_exponential_jitter=False,
-    )
-    plan = llm.invoke([SystemMessage(BASELINE_PROMPT), HumanMessage(case.message)], config={"callbacks": [usage]})
+    plan = invoke_with_feedback(get_structured("flash", BaselinePlan),
+                                [SystemMessage(BASELINE_PROMPT), HumanMessage(case.message)], 2, {"callbacks": [usage]})
     return baseline_outcome(case, plan)
 
 
 RUNNERS = {"yatra": run_yatra, "baseline": run_baseline}
+
+
+def copy_baseline(conn, source: str, run_id: str, case_ids: list[str]) -> int:
+    """Copy source's baseline rows for these cases into run_id (each keeps its own git sha and model, and
+    records copied_from). A case already in run_id is left alone. Returns how many rows were copied."""
+    return conn.execute(
+        "INSERT INTO eval_runs (run_id, git_sha, provider, model, case_id, system, metrics) "
+        "SELECT %(run)s, git_sha, provider, model, case_id, system, metrics || jsonb_build_object('copied_from', %(src)s::text) "
+        "FROM eval_runs s WHERE run_id = %(src)s AND system = 'baseline' AND case_id = ANY(%(cases)s) "
+        "AND NOT EXISTS (SELECT 1 FROM eval_runs t WHERE t.run_id = %(run)s AND t.system = 'baseline' AND t.case_id = s.case_id)",
+        {"run": run_id, "src": source, "cases": case_ids},
+    ).rowcount
 
 
 def run_case(case: Case, system: str) -> tuple[dict, str | None]:
@@ -147,6 +183,8 @@ def main() -> None:
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
                         help="default groq: one provider, so a 429 can't silently switch models mid-run")
     parser.add_argument("--run-id", help="resume this run: cases already stored without an error are skipped")
+    parser.add_argument("--copy-baseline-from", metavar="RUN_ID",
+                        help="copy this run's baseline rows into the run instead of re-running the baseline")
     args = parser.parse_args()
 
     os.environ["LLM_PROVIDER"] = args.provider  # read by get_models on every call
@@ -167,8 +205,12 @@ def main() -> None:
 
     with connect() as conn:
         conn.autocommit = True  # each case's row is committed at once, so a crash keeps finished cases for resume
-        done ={(c, s) for c, s in conn.execute(
-            "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL", (run_id,))}
+        if args.copy_baseline_from:
+            copied = copy_baseline(conn, args.copy_baseline_from, run_id, [c.id for c in cases])
+            print(f"copied {copied} baseline rows from run {args.copy_baseline_from}\n", flush=True)
+        done = {(c, s) for c, s in conn.execute(
+            "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL "
+            "AND jsonb_array_length(COALESCE(metrics->'degraded', '[]')) = 0", (run_id,))}  # degraded: run again
         try:
             for case in cases:
                 for system in systems:

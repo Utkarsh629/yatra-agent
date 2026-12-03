@@ -5,7 +5,13 @@ from langchain_core.tools import tool
 
 from tests.conftest import FakeLLM
 from tests.test_llm import GEMINI_400, GEMINI_503
+from pydantic import BaseModel
+
 from yatra.agents import run_tool_agent, run_with_fallback
+
+
+class Answer(BaseModel):
+    total: int
 
 
 @tool
@@ -156,17 +162,31 @@ def test_enough_stops_without_an_extra_model_call():
     assert messages[-1].content == "3"  # ended on the tool result: no "done" turn
 
 
-def test_planner_enough_needs_a_successful_result_from_every_tool():
-    from yatra.graph.nodes.planner import searched_every_tool
+def test_planner_searches_in_code_what_the_model_missed_or_got_wrong():
+    from yatra.graph.nodes.planner import missing_searches
     from yatra.tools.transport import search_flights_tool, search_trains_tool
 
-    enough = searched_every_tool([search_trains_tool, search_flights_tool])
+    tools = [search_trains_tool, search_flights_tool]
     trains = ToolMessage("{}", tool_call_id="1", name="search_trains", status="success")
     failed_flights = ToolMessage("Tool error", tool_call_id="2", name="search_flights", status="error")
-    flights = ToolMessage("{}", tool_call_id="3", name="search_flights", status="success")
-    assert not enough([trains])
-    assert not enough([trains, failed_flights])  # an error answer doesn't count: the model may retry
-    assert enough([trains, failed_flights, flights])
+    assert [name for name, _, _ in missing_searches(tools, [trains], "Delhi", "Goa")] == ["search_flights"]
+    # an error answer (e.g. a station name as the destination) is searched again, with the right names
+    [(name, content, result)] = missing_searches(tools, [trains, failed_flights], "Delhi", "Goa")
+    assert name == "search_flights" and result.options and all(o.mode == "flight" for o in result.options)
+    assert missing_searches(tools, [trains, ToolMessage("{}", tool_call_id="3", name="search_flights")], "Delhi", "Shimla") == []
+
+
+def test_complete_adds_messages_before_the_final_answer():
+    from yatra.agents import run_agent_to_schema
+    replies = iter([AIMessage("", tool_calls=[{"name": "add", "args": {"a": 1, "b": 2}, "id": "1", "type": "tool_call"}])])
+    finals = []
+    llm = FakeLLM(reply=lambda prompt: next(replies), structured=lambda prompt: finals.append(prompt) or Answer(total=3))
+    conversation, answer = run_agent_to_schema(
+        "fake", llm, [add], [HumanMessage("1+2?")], 3, Answer, "Answer now.",
+        enough=lambda messages: True, complete=lambda messages: [HumanMessage("extra facts")],
+    )
+    assert answer == Answer(total=3)
+    assert [m.content for m in finals[0][-3:]] == ["3", "extra facts", "Answer now."]  # one round, then the extras
 
 
 def test_fallback_restarts_on_gemini_503():
