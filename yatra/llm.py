@@ -2,12 +2,20 @@
 
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from functools import cache
 from typing import Literal
 
+import uuid
+
 import groq
+import httpx
+# Private, like GROQ_STRICT_MODELS below: the exact transport errors google-genai retries (httpx and httpx2
+# TimeoutException / ConnectError). langchain-google-genai doesn't map them, so a Gemini timeout arrives raw.
+from google.genai._api_client import _HTTPX_TRANSIENT_EXC as GEMINI_TRANSPORT_ERRORS
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import (
     ModelAPIError, ModelConnectionError, ModelRateLimitError, ModelTimeoutError, OutputParserException,
 )
@@ -43,15 +51,71 @@ LITE_NOTE = "Made with a lighter model because our main AI is busy."  # one word
 FALLBACK_ERRORS = (
     ModelRateLimitError, ModelAPIError, ModelConnectionError, ModelTimeoutError,
     groq.RateLimitError, groq.InternalServerError, groq.APIConnectionError,
+    *GEMINI_TRANSPORT_ERRORS,
 )
-# Total attempts on Gemini before falling back. Once the daily quota is gone every retry is another
-# 429, so retrying long only delays the switch to Groq.
+# Bounds on each provider attempt, so our own fallback chain moves on quickly. Unbounded, Gemini had no
+# timeout at all (google-genai passes timeout=None to httpx) and Groq waited up to 60 s per retry-after.
+PROVIDER_TIMEOUT_S = 45.0  # per HTTP request
+GROQ_RETRIES = 1  # SDK retries after the first attempt (SDK default 2)
+GROQ_MAX_RETRY_AFTER_S = 10.0  # the SDK honours retry-after up to 60 s; longer than this, fall back instead
+# A quota that resets tomorrow: retrying is pointless. Groq: "tokens per day (TPD)"; Gemini: "...PerDay...".
+DAILY_QUOTA = re.compile(r"per day|PerDay|\bTPD\b|\bRPD\b", re.I)
+# langchain-google-genai's max_retries is the total attempts (1 = no retry): 2 = one retry. Once the daily
+# quota is gone every retry is another 429, so retrying long only delays the switch to the next provider.
 GEMINI_RETRIES = 2
+
+logger = logging.getLogger(__name__)
+
+
+class ProviderFailureLog(BaseCallbackHandler):
+    """Logs every failed LLM call when it happens: provider, error type, seconds spent. Fallbacks swallow the
+    error, so without this a slow chain (a timeout, then a 503, then the next provider) is silent."""
+
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        self.started: dict[uuid.UUID, float] = {}
+
+    def on_chat_model_start(self, serialized, messages, *, run_id: uuid.UUID, **kwargs) -> None:
+        self.started[run_id] = time.monotonic()
+
+    def on_llm_end(self, response, *, run_id: uuid.UUID, **kwargs) -> None:
+        self.started.pop(run_id, None)
+
+    def on_llm_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs) -> None:
+        elapsed = time.monotonic() - self.started.pop(run_id, time.monotonic())
+        lines = str(error).splitlines()
+        logger.warning("LLM call on %s failed after %.1fs (%s: %s)", self.provider, elapsed,
+                       type(error).__name__, lines[0][:200] if lines else "")
 
 
 @cache  # one shared cache object per process (functools.cache = memoize this function)
 def _response_cache() -> SQLiteChatCache:
     return SQLiteChatCache(CACHE_PATH)
+
+
+def groq_retry_policy(response: httpx.Response) -> None:
+    """httpx response hook: runs before the groq SDK decides whether and when to retry. A daily-quota 429
+    gets x-should-retry: false (the SDK obeys it), so we fall back at once; retry-after is capped."""
+    if response.status_code == 429:
+        response.read()  # an error body is small; the SDK reads the same cached content afterwards
+        if DAILY_QUOTA.search(response.text):
+            response.headers["x-should-retry"] = "false"
+            return
+    for name, cap in (("retry-after", GROQ_MAX_RETRY_AFTER_S), ("retry-after-ms", GROQ_MAX_RETRY_AFTER_S * 1000)):
+        value = response.headers.get(name)
+        if value is None:
+            continue
+        try:
+            too_long = float(value) > cap
+        except ValueError:  # an HTTP-date: could be far off
+            too_long = True
+        if too_long:
+            response.headers[name] = str(cap)
+
+
+@cache  # one connection pool per process: get_models builds a new ChatGroq on every call
+def _groq_http_client() -> httpx.Client:
+    return httpx.Client(event_hooks={"response": [groq_retry_policy]})
 
 
 def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
@@ -75,21 +139,25 @@ def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
         )
     groq = ChatGroq(
         model=groq_model, api_key=require("GROQ_API_KEY"), cache=response_cache,
+        max_retries=GROQ_RETRIES, timeout=PROVIDER_TIMEOUT_S, http_client=_groq_http_client(),
+        callbacks=[ProviderFailureLog("groq")],
         # Reasoning tokens count as output and against Groq's tokens-per-minute limit. Allowed values
         # depend on the model (gpt-oss: low / medium / high, default medium); unset = Groq's default.
         reasoning_effort=os.getenv("GROQ_REASONING_EFFORT") or None,
     )
     if provider == "groq":
         return {"groq": groq}
-    gemini = ChatGoogleGenerativeAI(
-        model=require(MODEL_SETTINGS[kind]), max_retries=GEMINI_RETRIES, cache=response_cache,
-    )
+
+    def gemini_model(model_kind: str, name: str) -> ChatGoogleGenerativeAI:
+        return ChatGoogleGenerativeAI(
+            model=require(MODEL_SETTINGS[model_kind]), max_retries=GEMINI_RETRIES, timeout=PROVIDER_TIMEOUT_S,
+            cache=response_cache, callbacks=[ProviderFailureLog(name)],
+        )
+
+    gemini = gemini_model(kind, "gemini")
     if provider == "groq-first":
         if kind == "flash":  # the agents: a weaker answer beats none (the Critic's code checks still run)
-            lite = ChatGoogleGenerativeAI(
-                model=require(MODEL_SETTINGS["lite"]), max_retries=GEMINI_RETRIES, cache=response_cache,
-            )
-            return {"groq": groq, "gemini": gemini, LITE_PROVIDER: lite}
+            return {"groq": groq, "gemini": gemini, LITE_PROVIDER: gemini_model("lite", LITE_PROVIDER)}
         return {"groq": groq, "gemini": gemini}
     return {"gemini": gemini, "groq": groq}
 

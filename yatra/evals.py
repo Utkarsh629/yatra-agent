@@ -157,6 +157,8 @@ PROVIDER_ERRORS = {
     "ModelRateLimitError", "ModelAPIError", "ModelConnectionError", "ModelTimeoutError", "RateLimitError",
     "APIStatusError", "InternalServerError", "APIConnectionError", "APITimeoutError", "ResourceExhausted",
     "ServiceUnavailable",
+    # Gemini's transport errors arrive raw from httpx/httpx2 (llm.GEMINI_TRANSPORT_ERRORS and their subclasses)
+    "TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout", "ConnectError",
 }
 
 

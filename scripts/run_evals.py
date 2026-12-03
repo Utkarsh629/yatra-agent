@@ -8,7 +8,6 @@ Reuse an earlier run's baseline rows instead of re-running the baseline: add --c
 import argparse
 import logging
 import os
-import re
 import subprocess
 import sys
 import time
@@ -30,11 +29,10 @@ from yatra.evals import (
 )
 from yatra.events import to_events
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
-from yatra.llm import PROVIDERS, get_structured, invoke_with_feedback
+from yatra.llm import DAILY_QUOTA, PROVIDERS, get_structured, invoke_with_feedback
 
 RATE_LIMIT_RETRIES = 3
 DEFAULT_WAIT_S = 60.0  # when the error has no retry-after header
-DAILY_QUOTA = re.compile(r"per day|PerDay|\bTPD\b|\bRPD\b", re.I)  # Groq: "tokens per day (TPD)"; Gemini: "...PerDay..."
 
 
 class DailyQuotaExceeded(Exception):

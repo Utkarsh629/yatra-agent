@@ -4,13 +4,15 @@ from typing import TypedDict
 
 import pytest
 
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.graph import START, StateGraph
 
 from yatra.agents import run_tool_call
 from yatra.critic import fail, warn
-from yatra.events import itinerary_event, plan_from_state, to_events, tool_step, turn_events
+from yatra import events as events_module
+from yatra.events import PROVIDERS_BUSY, itinerary_event, plan_from_state, to_events, tool_step, turn_events
 from yatra.graph.nodes import planner as planner_module
 from yatra.graph.nodes.planner import fix_step, planner
 from yatra.graph.state import TripState
@@ -142,6 +144,29 @@ def test_failed_run_ends_with_an_error_event(caplog):
     assert "database down" not in str(events)  # no details leak to the user
     record = next(r for r in caplog.records if r.getMessage() == "Chat turn failed")
     assert record.levelname == "ERROR" and record.exc_info[0] is RuntimeError
+
+
+def test_turn_deadline_ends_with_the_busy_message(monkeypatch, caplog):
+    """Each model call takes 0.2 s against a 0.3 s deadline: the second call starts in time, the third doesn't.
+    The node swallows errors the way the Critic's review does; the deadline must still stop it."""
+    monkeypatch.setattr(events_module, "TURN_DEADLINE_S", 0.3)
+    slow = FakeListChatModel(responses=["ok"], sleep=0.2)
+    calls = []
+
+    def node(state: Messages) -> dict:
+        for _ in range(5):
+            try:
+                calls.append(slow.invoke("hi").text)  # no config passed: the deadline reaches it via the graph
+            except Exception:  # a node's graceful "carry on without this step"
+                pass
+        return {"messages": [AIMessage("done late")]}
+
+    graph = StateGraph(Messages).add_node("agent", node).add_edge(START, "agent").compile()
+    events = list(turn_events(graph, {}, "Goa trip"))
+
+    assert events[-1] == {"event": "error", "data": PROVIDERS_BUSY}
+    assert calls == ["ok", "ok"]
+    assert "Chat turn stopped: turn passed its 0s deadline" in caplog.text
 
 
 def test_fix_step_names_the_first_problem():

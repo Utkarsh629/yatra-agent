@@ -11,9 +11,11 @@ An event is {"event": name, "data": payload}:
 """
 
 import logging
+import time
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
@@ -99,13 +101,40 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
                 yield itinerary_event(*best)
 
 
+TURN_DEADLINE_S = 150.0
+
+
+class TurnDeadlineExceeded(BaseException):
+    """BaseException, like asyncio's CancelledError: the nodes' graceful `except Exception` (skip the review,
+    skip the fix) must not swallow it and carry on calling models past the deadline."""
+
+
+class TurnDeadline(BaseCallbackHandler):
+    """Checked before every LLM call in the turn (callbacks in the graph config reach nested calls).
+    A call already running when the deadline passes is not interrupted: it ends or hits its own timeout
+    (llm.PROVIDER_TIMEOUT_S). Cutting it off would leave a background run still writing to the chat's state."""
+    raise_error = True  # LangChain swallows callback errors unless the handler asks otherwise
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.ends = time.monotonic() + seconds
+
+    def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
+        if time.monotonic() >= self.ends:
+            raise TurnDeadlineExceeded(f"turn passed its {self.seconds:.0f}s deadline")
+
+
 def turn_events(graph: CompiledStateGraph, config: RunnableConfig, text: str) -> Iterator[Event]:
     """Run one chat turn and yield its events as they happen. A failed run becomes an error event."""
     yield event("step", "Reading your message…")  # sent at once: the first LLM call takes a second or two
+    config = {**config, "callbacks": [*(config.get("callbacks") or []), TurnDeadline(TURN_DEADLINE_S)]}
     # We pass only the new message; the checkpointer restores the rest of the state.
     chunks = graph.stream({"messages": [HumanMessage(text)]}, config, stream_mode=["updates", "custom"])
     try:
         yield from to_events(chunks)  # the graph runs while we iterate, so its errors surface here
+    except TurnDeadlineExceeded as error:
+        logger.warning("Chat turn stopped: %s", error)
+        yield event("error", PROVIDERS_BUSY)
     except FALLBACK_ERRORS as error:  # every provider unavailable (quota, 503, network): expected, so one line
         log_failure(logger, "Chat turn failed: no provider available", error)
         yield event("error", PROVIDERS_BUSY)
