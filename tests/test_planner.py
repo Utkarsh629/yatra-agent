@@ -90,7 +90,7 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
     assert "(excludes return transport: no data)" in reply
     assert "Kalka Mail (12311), 3A, departs overnight" in reply
     assert "11:00–13:00 Mall Road walk (easy, suits Dad)" in reply
-    assert "last day ends by 16:00" in reply
+    assert "Last day ends by 16:00" in reply
 
 
 def test_one_round_of_searches_then_code_runs_the_skipped_mode(fake_llm):

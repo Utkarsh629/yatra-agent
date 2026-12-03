@@ -9,8 +9,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from yatra.models import Destination, Pace, TripRequest
 from yatra.tools.transport import (
-    LATEST_LAST_DAY_END_MINUTES, Mode, TransportOption, assumed_departure, clock, flights_url, last_day_end,
-    last_day_reason, mode_label,
+    CLASS_NAMES, LATEST_LAST_DAY_END_MINUTES, Mode, TransportOption, clock, departure_text, flights_url,
+    last_day_note, mode_label, return_departure_text, runs_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -146,8 +146,11 @@ def leg_view(label: str, option: TransportOption | None, back: bool = False) -> 
     if option is None:
         return LegView(title=label, mode=None, lines=[LegLine(kind="main", text="not priced (no data).")],
                        source_text=None, check_url=None)
-    travel_class = f", {option.travel_class}" if option.travel_class else ""
-    departs = f", departs {option.slot or assumed_departure(option)}"
+    travel_class = f", {CLASS_NAMES.get(option.travel_class, option.travel_class)}" if option.travel_class else ""
+    # The way back departs when last_day_end assumes it does, never at the outbound's time.
+    departs = f", departs {return_departure_text(option) if back else departure_text(option)}"
+    if runs := runs_text(option):
+        departs += f", {runs}"
     route = f"from {option.to_hub} to {option.from_city}" if back else f"to {option.to_hub}"
     main = (f"{option.name}{travel_class}{departs}, about {option.hours:g} h {route}, "
             f"{fare_text(option)} per person (estimated).")
@@ -249,7 +252,7 @@ def build_itinerary(
     )
     if return_trip is not None:
         assumptions.append("Return fare and journey time assumed the same as the outbound direction.")
-    assumptions.append(f"The last day ends by {clock(last_day_end(return_trip))}: {last_day_reason(return_trip)}.")
+    assumptions.append(last_day_note(return_trip))
     assumptions.append("All prices are estimates; check live prices before booking.")
 
     return Itinerary(

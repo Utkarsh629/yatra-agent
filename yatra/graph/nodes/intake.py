@@ -1,6 +1,7 @@
 """Intake node: one LLM call turns the chat so far into an updated TripRequest."""
 
 import logging
+import re
 from datetime import date
 
 from langchain_core.messages import AnyMessage, SystemMessage
@@ -26,6 +27,8 @@ The details known so far are below as JSON. Return the FULL updated request:
 - take values only from the USER's messages. Assumptions in the assistant's replies (e.g. "assumed
   4 days") are not facts the user gave. A pick from the assistant's numbered list ("pehla wala",
   "option 2") does set destination to that place.
+- a short reply answers the assistant's question just before it ("4" after "How many days is the
+  trip?" = days 4; "chennai" after "Which city will you be starting from?" = origin Chennai).
 - if the assistant said it has no data on a place, keep destination null unless the user names a
   place again in their latest message.
 
@@ -48,6 +51,55 @@ def build_prompt(previous: TripRequest, messages: list[AnyMessage], today: date)
     return [SystemMessage(system), *messages]  # *messages unpacks the list into this one
 
 
+DAYS_PHRASE = re.compile(r"\b(\d{1,2})\s*-?\s*(?:days?|din|दिन)(?!\w)", re.IGNORECASE)
+BARE_NUMBER = re.compile(r"\s*(\d{1,2})\s*\.?\s*")
+# "in a week" is when they leave, not how long they stay.
+WEEKS = re.compile(r"(?<!\bin )\b(a|one|ek|\d{1,2})\s+(?:weeks?|hafta|hafte)\b", re.IGNORECASE)
+MAX_DAYS = 30  # TripRequest's own bound
+WEEKEND = re.compile(r"\bweekend\b", re.IGNORECASE)
+
+
+def asks_only_days(message: AnyMessage) -> bool:
+    text = str(message.content).lower()
+    return text.count("?") == 1 and ("how many days" in text or "kitne din" in text)
+
+
+def stated_days(text: str, asked: AnyMessage | None) -> int | None:
+    """The trip length one user message states; asked is the nearest earlier assistant message."""
+    if found := DAYS_PHRASE.search(text):
+        return int(found[1])
+    if weeks := WEEKS.search(text):
+        count = int(weeks[1]) if weeks[1].isdigit() else 1
+        return min(7 * count, MAX_DAYS)
+    if WEEKEND.search(text):
+        return 2
+    if (bare := BARE_NUMBER.fullmatch(text)) and asked is not None and asks_only_days(asked):
+        return int(bare[1])
+    return None
+
+
+def days_from_chat(messages: list[AnyMessage]) -> int | None:
+    """The latest trip length the user stated: "4 days" / "4 din", "a week" / "ek hafta" (7), "2 weeks" (14, at most 30),
+    "weekend" (2),
+    or a bare "4" whose nearest earlier assistant message asked only for the days. Backstop for Intake: in a
+    live chat Flash-Lite dropped a bare "4" answering "How many days...?", so the plan said "Trip length not given"."""
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].type != "human":
+            continue
+        asked = next((m for m in reversed(messages[:i]) if m.type == "ai"), None)
+        days = stated_days(str(messages[i].content), asked)
+        if days is not None and 1 <= days <= MAX_DAYS:
+            return days
+    return None
+
+
+def with_days_backstop(request: TripRequest, previous: TripRequest, messages: list[AnyMessage]) -> TripRequest:
+    if request.days is not None or previous.days is not None:  # a dropped earlier value = user took it back
+        return request
+    days = days_from_chat(messages)
+    return request if days is None else request.model_copy(update={"days": days})
+
+
 def intake(state: TripState) -> dict:
     """LangGraph node: returns only the keys it changes (request, and the reply language, decided in code)."""
     previous = state.get("request") or TripRequest()
@@ -60,5 +112,5 @@ def intake(state: TripState) -> dict:
             raise  # a real failure (bad key, every provider down) should surface
         # Keep what we knew rather than crash the chat; the Router will ask for anything missing.
         logger.warning("Intake output unusable after %d attempts; keeping previous request", MAX_ATTEMPTS)
-        return {"request": previous, "language": language}
-    return {"request": request or previous, "language": language}
+        request = None
+    return {"request": with_days_backstop(request or previous, previous, state["messages"]), "language": language}

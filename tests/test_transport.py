@@ -1,9 +1,13 @@
 import pytest
 
-from yatra.models import destinations_by_name
+from yatra.models import TripRequest, destinations_by_name
+from pydantic import ValidationError
+
+from yatra.critic import check_arrival_day
+from yatra.itinerary import Activity, DayPlan, Itinerary, leg_view, trip_cost
 from yatra.tools.transport import (
-    DistanceEstimate, distance_km, for_model, load_cities, load_flight_routes, load_rates,
-    load_train_routes, resolve_origin, run_search, search_transport,
+    SEAT_CLASSES, DistanceEstimate, TrainRoute, day_one_start, distance_km, for_model, last_day_end, last_day_note,
+    load_cities, load_flight_routes, load_rates, load_train_routes, resolve_origin, run_search, search_transport,
 )
 
 
@@ -132,7 +136,10 @@ def test_train_estimate_close_to_curated(route):
         pytest.skip(f"Calibration excluded: {route.calibration_excluded}")
     options = DistanceEstimate(load_rates()).search("train", city(route.origin), dest(route.destination))
     estimated = {o.travel_class: o.fare_min_inr for o in options}
-    for travel_class, curated in route.fares_inr.items():
+    berths = {c: fare for c, fare in route.fares_inr.items() if c not in SEAT_CLASSES}
+    if not berths:
+        pytest.skip("Seat classes only (2S/CC/EC): the distance estimate prices sleeper berths, nothing to compare")
+    for travel_class, curated in berths.items():
         assert estimated[travel_class] == pytest.approx(curated, rel=TOLERANCE), travel_class
 
 
@@ -151,3 +158,71 @@ def test_mandovi_express_is_verified_and_arrives_late():
     option = search_transport("train", "Mumbai", dest("Goa")).options[0]
     assert option.return_name == "Mandovi Express (10104)"
     assert for_model(option).get("late_arrival") is True  # ~21:45 arrival: day 1 stays empty
+
+
+# ---- Chennai <-> Bengaluru: day trains with seat classes and exact times (checked by the user, fares not) ----
+
+def chennai_bengaluru(number: str, travel_class: str):
+    options = search_transport("train", "Chennai", dest("Bengaluru")).options
+    return next(o for o in options if number in o.name and o.travel_class == travel_class)
+
+
+def test_chennai_bengaluru_trains_offer_seat_classes_only():
+    options = search_transport("train", "Chennai", dest("Bengaluru")).options
+    assert sorted((o.name, o.travel_class) for o in options) == [
+        ("Brindavan Express (12639)", "2S"), ("Brindavan Express (12639)", "CC"),
+        ("Shatabdi Express (12007)", "CC"), ("Shatabdi Express (12007)", "EC"),
+    ]
+    assert all(o.source == "curated" and o.last_mile is None for o in options)  # KSR Bengaluru is in town
+    assert {r.number for r in load_train_routes() if r.unsure == ["fares_inr"] and r.source} >= {"12007", "12008", "12639", "12640"}
+
+
+def test_exact_times_drive_day_one_and_the_planner_data():
+    brindavan = chennai_bengaluru("12639", "CC")
+    _, arrival, earliest = day_one_start(brindavan)  # 07:40 + 6.3 h = 13:58, then 1 h to settle in
+    assert (round(arrival), round(earliest)) == (13 * 60 + 58, 14 * 60 + 58)
+    data = for_model(brindavan)
+    assert (data["departs"], data["day1_starts_from"], data["last_day_ends_by"]) == ("07:40", "14:58", "14:15")
+    assert "runs" not in data  # daily
+    assert for_model(chennai_bengaluru("12007", "EC"))["runs"] == "6 days a week"
+
+
+def test_brindavan_return_at_1515_ends_the_last_day_by_1415():
+    """12640 leaves KSR Bengaluru at 15:15; 1 h at the station: the last day ends by 14:15, not the 16:00 cap."""
+    brindavan = chennai_bengaluru("12639", "CC")
+    assert last_day_end(brindavan) == 14 * 60 + 15
+    assert last_day_note(brindavan) == ("Last day ends by 14:15, leaving time to check out and reach the station; "
+                                        "the return train leaves at 15:15.")
+
+
+def test_leg_lines_show_exact_times_class_names_and_running_days():
+    shatabdi = chennai_bengaluru("12007", "CC").model_copy()
+    going = leg_view("Getting there", shatabdi).lines[0].text
+    assert going.startswith("Shatabdi Express (12007), CC (AC chair car), departs 06:00, runs 6 days a week, "
+                            "check your date, about 5 h to KSR Bengaluru")
+    back = leg_view("Coming back", shatabdi.model_copy(update={"name": "Shatabdi Express (12008)"}), back=True)
+    assert back.lines[0].text.startswith("Shatabdi Express (12008), CC (AC chair car), departs 16:15, runs 6 days")
+    assert "2S (second sitting), departs 07:40" in leg_view("x", chennai_bengaluru("12639", "2S")).lines[0].text
+    assert "EC (executive chair car)" in leg_view("x", chennai_bengaluru("12007", "EC")).lines[0].text
+
+
+def test_exact_departure_makes_the_arrival_check_a_fail_not_a_warning():
+    brindavan = chennai_bengaluru("12639", "CC")
+    day1 = DayPlan(day=1, title="Arrive", activities=[
+        Activity(start="12:00", end="13:00", title="Lalbagh", effort="easy", suits=[])])
+    plan = Itinerary(destination="Bengaluru", days=[day1], outbound=brindavan, return_trip=brindavan,
+                     cost=trip_cost(dest("Bengaluru"), 1, 1, brindavan, brindavan), notes=None, assumptions=[])
+    assert [(p.severity, p.check) for p in check_arrival_day(plan, TripRequest(days=1))] == [("fail", "arrival_day")]
+
+
+def test_bengaluru_to_chennai_arrives_late_and_names_the_return_train():
+    options = search_transport("train", "Bengaluru", dest("Chennai")).options
+    assert {o.return_name for o in options} == {"Shatabdi Express (12007)", "Brindavan Express (12639)"}
+    assert all(for_model(o).get("late_arrival") for o in options)  # 21:15 / ~21:33: day 1 stays empty
+
+
+@pytest.mark.parametrize("bad", ["25:00", "6:00", "06:60"])
+def test_exact_times_are_validated(bad):
+    with pytest.raises(ValidationError):
+        TrainRoute(origin="A", destination="B", station="S", train="T", number="1", slot="morning",
+                   departs_at=bad, hours=1, fares_inr={"CC": 1})

@@ -13,7 +13,7 @@ from yatra.itinerary import (
 from yatra.language import Language, off_language
 from yatra.models import Destination, TripRequest
 from yatra.tools.destinations import DEFAULT_DAYS
-from yatra.tools.transport import TransportOption, clock, day_one_start, last_day_end, last_day_reason
+from yatra.tools.transport import TransportOption, clock, day_one_start, last_day_end, last_day_note
 
 
 class Problem(BaseModel):
@@ -144,8 +144,8 @@ def check_last_day(itinerary: Itinerary) -> list[Problem]:
     last = itinerary.days[-1]
     cutoff = clock(last_day_end(itinerary.return_trip))
     return [
-        fail("last_day", (f"Day {last.day}: '{a.title}' ends at {a.end}; the last day must end by {cutoff} "
-                          f"({last_day_reason(itinerary.return_trip)}). End it earlier or move it to another day."))
+        fail("last_day", (f"Day {last.day}: '{a.title}' ends at {a.end}. {last_day_note(itinerary.return_trip)} "
+                          "End it earlier or move it to another day."))
         for a in last.activities if a.end > cutoff
     ]
 
@@ -224,7 +224,8 @@ def check_arrival_day(itinerary: Itinerary, request: TripRequest) -> list[Proble
     problems = []
     # With a known departure slot the journey's end is close to a fact; without one (flights,
     # estimated trains) it rests on an assumed departure hour (departure_hour), so it only warns.
-    still_travelling = fail if itinerary.outbound.slot is not None else warn
+    known = itinerary.outbound.slot is not None or itinerary.outbound.departs_at is not None
+    still_travelling = fail if known else warn
     for a in day_one.activities:
         if minutes(a.start) < arrival:
             problems.append(still_travelling("arrival_day", (

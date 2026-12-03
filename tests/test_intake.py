@@ -151,3 +151,52 @@ def test_follow_up_turn_updates_and_keeps_fields():
     assert request.days == 5
     assert "goa" in request.destination.lower()
     assert request.total_budget() == 30_000
+
+
+# ---- the days backstop: a trip length the user gave in any turn is never lost ----
+
+def chat(*turns: str) -> list:
+    """Alternating assistant/user turns, assistant first ("" skips a turn)."""
+    return [(AIMessage if i % 2 == 0 else HumanMessage)(t) for i, t in enumerate(turns) if t]
+
+
+@pytest.mark.parametrize("messages, days", [
+    # The live thread: questions asked one per turn, "4" sent twice, Flash-Lite dropped it both times.
+    (chat("How many people are traveling?", "1", "What's your budget?", "7000",
+          "How many days do you plan to spend in Bangalore?", "4") + [HumanMessage("4")]
+     + chat("Which city will you be starting from?", "chennai"), 4),
+    (chat("", "Goa, 5 days please", "How many people are travelling?", "2"), 5),
+    (chat("", "Ooty jaana hai 3 din", "Kitne log?", "4"), 3),
+    (chat("", "4-day trip to Goa", "", "", "", "actually make it 6 days"), 6),  # the latest wins
+    (chat("A few quick questions:\n- How many people are travelling?\n- How many days is the trip?", "4"), None),  # ambiguous
+    (chat("How many people are travelling?", "4"), None),  # a number answering another question
+    (chat("How many days is the trip?", "45"), None),  # outside TripRequest's bounds
+    (chat("", "Goa for a week"), 7),
+    (chat("", "one week in Manali"), 7),
+    (chat("How many days is the trip?", "1 week"), 7),
+    (chat("", "Ooty ek hafta ke liye"), 7),
+    (chat("", "a weekend in Lonavala"), 2),
+    (chat("", "weekend trip, 3 days"), 3),  # a number of days wins over "weekend"
+    (chat("", "we leave in a week"), None),  # when they leave, not how long
+    (chat("", "next week, somewhere cool"), None),
+    (chat("", "2 weeks in Kerala"), 14),
+    (chat("How many days is the trip?", "3 weeks"), 21),
+    (chat("", "5 weeks across the north"), 30),  # capped at TripRequest's 30
+    (chat("", "we leave in 2 weeks"), None),
+])
+def test_days_from_chat(messages, days):
+    assert intake_module.days_from_chat(messages) == days
+
+
+def test_intake_keeps_days_the_llm_dropped(fake_llm):
+    fake_llm(intake_module, structured=lambda prompt: TripRequest(origin="Chennai", destination="Bangalore"))
+    state = {"request": TripRequest(destination="Bangalore"),
+             "messages": chat("How many days is the trip?", "4", "Which city will you be starting from?", "chennai")}
+    assert intake(state)["request"].days == 4
+
+
+def test_intake_respects_days_taken_back(fake_llm):
+    """The LLM cleared days the request held: the user took them back, so the backstop doesn't refill them."""
+    fake_llm(intake_module, structured=lambda prompt: TripRequest(destination="Goa"))
+    state = {"request": TripRequest(destination="Goa", days=4), "messages": chat("", "Goa 4 days", "", "not sure about days yet")}
+    assert intake(state)["request"].days is None

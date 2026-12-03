@@ -7,7 +7,7 @@ import math
 import re
 from functools import cache
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from urllib.parse import quote
 
 from langchain_core.tools import tool
@@ -24,7 +24,11 @@ GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights?q={query}"
 
 Mode = Literal["train", "flight"]
 Slot = Literal["morning", "evening", "overnight"]
-TrainClass = Literal["SL", "3A", "2A"]
+# Sleeper berths (SL, 3A, 2A) and day-train seats (2S, CC, EC). The distance estimate prices berths only.
+TrainClass = Literal["SL", "3A", "2A", "2S", "CC", "EC"]
+SEAT_CLASSES = {"2S", "CC", "EC"}
+CLASS_NAMES = {"2S": "2S (second sitting)", "CC": "CC (AC chair car)", "EC": "EC (executive chair car)"}
+Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]  # "06:00"
 
 
 # ---- Data file shapes (validated on load, like read_destinations) ----
@@ -48,6 +52,10 @@ class TrainRoute(BaseModel):
     slot: Slot
     return_slot: Slot | None = None  # the return train's rough departure from the station; None = not known yet
     return_number: str | None = None  # the return train's number (usually number +/- 1); None = not known yet
+    # Exact departures, when checked: they replace slot / return_slot everywhere a time is worked out.
+    departs_at: Clock | None = None
+    return_departs_at: Clock | None = None
+    runs_days: str | None = None  # set only for non-daily trains, e.g. "6 days a week"
     hours: float = Field(gt=0)
     fares_inr: dict[TrainClass, int]
     # Set (with the reason) when the rail path is far from the straight line to the town, so the
@@ -171,6 +179,9 @@ class TransportOption(BaseModel):
     return_slot: Slot | None = None  # curated trains only, when known: the return train's departure from the hub
     # Curated trains: the name shown for the way back (the outbound number is wrong for it); None = same as name.
     return_name: str | None = None
+    departs_at: str | None = None  # curated trains only, when checked: exact "HH:MM" (beats slot)
+    return_departs_at: str | None = None  # the same for the return train (beats return_slot)
+    runs_days: str | None = None  # non-daily trains: "6 days a week"
 
 
 class TransportResult(BaseModel):
@@ -261,7 +272,8 @@ class StaticRoutes:
                         r.station_km if r.station_km is not None else destination.station_km, self.rates.last_mile,
                         destination,
                     ),
-                    return_slot=r.return_slot,
+                    return_slot=r.return_slot, departs_at=r.departs_at, return_departs_at=r.return_departs_at,
+                    runs_days=r.runs_days,
                     return_name=f"{r.train} ({r.return_number})" if r.return_number else r.train,
                 )
                 for r in self.trains if r.origin == origin.name and r.destination == destination.name
@@ -389,7 +401,15 @@ def journey_hours(option: TransportOption) -> float:
     return option.hours + (option.last_mile.hours if option.last_mile else 0)
 
 
-def departure_hour(option: TransportOption) -> int:
+def clock_hours(text: str) -> float:
+    """"15:15" -> 15.25"""
+    hours, minutes = text.split(":")
+    return int(hours) + int(minutes) / 60
+
+
+def departure_hour(option: TransportOption) -> float:
+    if option.departs_at is not None:
+        return clock_hours(option.departs_at)
     if option.slot is not None:
         return SLOT_DEPARTURE_HOUR[option.slot]
     if journey_hours(option) > LONG_JOURNEY_HOURS:
@@ -399,11 +419,20 @@ def departure_hour(option: TransportOption) -> int:
 
 def assumed_departure(option: TransportOption) -> str | None:
     """Label for a departure time we assumed; None when the option has a real slot."""
-    if option.slot is not None:
+    if option.slot is not None or option.departs_at is not None:
         return None
     hour = departure_hour(option)
     when = "overnight" if hour == OVERNIGHT_DEPARTURE_HOUR else "in the morning"
     return f"{when} (assumed {hour:02d}:00)"
+
+
+def departure_text(option: TransportOption) -> str:
+    """The outbound departure as the user and the Planner see it: exact time, slot, or a labeled assumption."""
+    return option.departs_at or option.slot or assumed_departure(option)
+
+
+def runs_text(option: TransportOption) -> str | None:
+    return f"runs {option.runs_days}, check your date" if option.runs_days else None
 
 
 def clock(total_minutes: float) -> str:
@@ -434,8 +463,10 @@ ASSUMED_RETURN_DEPARTURE_HOUR = 19  # when the return departure isn't known (lab
 HUB_BUFFER_HOURS = {"train": 1, "flight": 2}  # at the station / airport before departure
 
 
-def return_departure(option: TransportOption) -> tuple[int, bool]:
+def return_departure(option: TransportOption) -> tuple[float, bool]:
     """(hour the return train or flight leaves the hub, assumed?)."""
+    if option.return_departs_at is not None:
+        return clock_hours(option.return_departs_at), False
     if option.return_slot is not None:
         return SLOT_DEPARTURE_HOUR[option.return_slot], False
     return ASSUMED_RETURN_DEPARTURE_HOUR, True
@@ -452,19 +483,31 @@ def last_day_end(option: TransportOption | None) -> float:
     return max(0, min(LATEST_LAST_DAY_END_MINUTES, leave_by))
 
 
-def last_day_reason(option: TransportOption | None) -> str:
-    """Why the last day ends when it does, with the numbers (for the Critic's message and the assumptions)."""
-    if option is None:
-        return "the return journey is unknown"
+def return_departure_text(option: TransportOption) -> str:
+    """The return leg's departure as shown on the "Coming back" line: the same hour last_day_end uses."""
     hour, assumed = return_departure(option)
-    departs = f"is assumed to leave around {hour:02d}:00" if assumed else f"leaves around {hour:02d}:00"
+    if assumed:
+        return f"around {clock(hour * 60)} (assumed)"
+    return option.return_departs_at or f"{option.return_slot} (around {clock(hour * 60)})"
+
+
+def last_day_note(option: TransportOption | None) -> str:
+    """The last-day rule as one sentence with its numbers (the assumptions list and the Critic's message), e.g.
+    "Last day ends by 15:30: about 80 km (~2.5 h) to Kalka, then 1 h at the station before the return train
+    (assumed to leave around 19:00)." """
+    ends = f"Last day ends by {clock(last_day_end(option))}"
+    if option is None:
+        return f"{ends} (the return journey is unknown)."
+    hour, assumed = return_departure(option)
+    at = f"around {clock(hour * 60)}" if assumed or option.return_departs_at is None else f"at {clock(hour * 60)}"
+    departs = f"{'assumed to leave' if assumed else 'leaves'} {at}"
+    hub_kind = "airport" if option.mode == "flight" else "station"
+    if option.last_mile is None:
+        verb = f"is {departs}" if assumed else departs
+        return f"{ends}, leaving time to check out and reach the {hub_kind}; the return {option.mode} {verb}."
     hub = re.split(r"[(;,]", option.to_hub)[0].strip()
-    road = f"about {option.last_mile.km} km (~{option.last_mile.hours:g} h) by road to {hub}, then " if option.last_mile else ""
-    reason = f"{road}{HUB_BUFFER_HOURS[option.mode]} h at the {'airport' if option.mode == 'flight' else 'station'} " \
-             f"before the return {option.mode}, which {departs}"
-    if last_day_end(option) == LATEST_LAST_DAY_END_MINUTES:
-        reason += f"; and never later than {clock(LATEST_LAST_DAY_END_MINUTES)}"
-    return reason
+    return (f"{ends}: about {option.last_mile.km} km (~{option.last_mile.hours:g} h) to {hub}, then "
+            f"{HUB_BUFFER_HOURS[option.mode]} h at the {hub_kind} before the return {option.mode} ({departs}).")
 
 
 def for_model(option: TransportOption) -> dict:
@@ -472,7 +515,7 @@ def for_model(option: TransportOption) -> dict:
     exact last-mile fare are for code and the user; the model sees the fare only to prefer cheaper ones."""
     fare = str(option.fare_min_inr) if option.fare_min_inr == option.fare_max_inr else f"{option.fare_min_inr}-{option.fare_max_inr}"
     compact = {"id": option.id, "name": option.name, "class": option.travel_class, "to": option.to_hub,
-               "departs": option.slot or assumed_departure(option), "hours": option.hours, "fare_inr": fare}
+               "departs": departure_text(option), "runs": option.runs_days, "hours": option.hours, "fare_inr": fare}
     if option.last_mile:
         compact["then_road_hours"] = option.last_mile.hours
     overnight, _, earliest = day_one_start(option)
@@ -489,7 +532,8 @@ def for_model(option: TransportOption) -> dict:
 # content_and_artifact: the model reads the JSON text; our code reads the TransportResult object.
 @tool("search_trains", args_schema=TransportSearch, response_format="content_and_artifact")
 def search_trains_tool(origin: str, destination: str) -> tuple[str, TransportResult]:
-    """Train options with estimated fares per person per class (SL, 3A, 2A), one way."""
+    """Train options with estimated fares per person per class, one way. SL/3A/2A are sleeper berths;
+    2S/CC/EC are day-train seats (2S cheapest, EC premium). "runs" is set only for trains that don't run daily."""
     return run_search("train", origin, destination)
 
 

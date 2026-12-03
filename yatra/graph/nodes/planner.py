@@ -68,7 +68,8 @@ RULES = """- Day 1 is the arrival day and day {days} is the departure day; both 
 - Use the destination notes; suggest only real places in or near {destination}.
 - Choose transport by copying an option id from the search results, for going and for coming back
   (the same id is fine). Use only option ids that appear in the tool results. Prefer options that
-  fit the budget. Never write prices.
+  fit the budget. Between two about equally good options, prefer the one without "runs" (it runs
+  daily); a train with "runs" that is clearly better is fine. Never write prices.
 
 Trip facts (JSON):
 {facts}"""

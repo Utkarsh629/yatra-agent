@@ -3,10 +3,11 @@ import pytest
 from yatra.critic import check_access_claims, check_arrival_day, check_budget, check_coverage, check_days, \
     check_itinerary, check_last_day, check_mobility, check_overlaps, check_pace, check_repeats, check_transfers, \
     check_transport, place_names, route_words
-from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
+from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary, leg_view
 from yatra.models import Destination, Member, TripRequest
 from yatra.tools.transport import (
-    LastMile, TransportOption, departure_hour, for_model, journey_end, last_day_end, load_rates, road_speed,
+    LastMile, TransportOption, departure_hour, for_model, journey_end, last_day_end, last_day_note,
+    load_rates, return_departure, return_departure_text, road_speed,
 )
 
 # Made-up data (not data/), so spot-check edits can't break these tests.
@@ -162,9 +163,38 @@ def test_last_day_ends_in_time_for_the_road_and_the_return_train():
     assert checks(problems) == [("fail", "last_day")]
     assert problems[0].fixable
     assert problems[0].message == (
-        "Day 3: 'Ridge views' ends at 16:00; the last day must end by 15:30 (about 80 km (~2.5 h) by road to Foot "
-        "Station, then 1 h at the station before the return train, which is assumed to leave around 19:00). "
-        "End it earlier or move it to another day.")
+        "Day 3: 'Ridge views' ends at 16:00. Last day ends by 15:30: about 80 km (~2.5 h) to Foot Station, then 1 h "
+        "at the station before the return train (assumed to leave around 19:00). End it earlier or move it to another day.")
+
+
+def test_last_day_note_phrasing():
+    """Live bug: the assumption read "The last day ends by 16:00: 1 h at the station ...; and never later than 16:00"."""
+    in_town = TRAIN.model_copy(update={"last_mile": None})
+    assert last_day_note(in_town) == ("Last day ends by 16:00, leaving time to check out and reach the station; "
+                                      "the return train is assumed to leave around 19:00.")
+    assert last_day_note(in_town.model_copy(update={"return_slot": "evening"})).endswith(
+        "; the return train leaves around 18:00.")
+    assert last_day_note(FLIGHT) == ("Last day ends by 16:00, leaving time to check out and reach the airport; "
+                                     "the return flight is assumed to leave around 19:00.")
+    assert last_day_note(TRAIN.model_copy(update={"to_hub": "Kalka (mainline railhead, about 80 km by road)"})) == (
+        "Last day ends by 15:30: about 80 km (~2.5 h) to Kalka, then 1 h at the station before the return train "
+        "(assumed to leave around 19:00).")
+    assert last_day_note(TRAIN.model_copy(update={"return_slot": "evening"})).endswith("(leaves around 18:00).")
+    assert last_day_note(None) == "Last day ends by 16:00 (the return journey is unknown)."
+
+
+@pytest.mark.parametrize("leg", [
+    TRAIN, FLIGHT, TRAIN.model_copy(update={"return_slot": "evening"}), TRAIN.model_copy(update={"slot": None}),
+    FLIGHT.model_copy(update={"last_mile": LastMile(km=300, fare_per_person_inr=1500, hours=10)}),
+])
+def test_return_leg_text_and_last_day_share_one_departure(leg):
+    """Live bug: "Coming back ... departs in the morning (assumed 08:00)" while the last day assumed a 19:00 return."""
+    hour, _ = return_departure(leg)
+    back = " ".join(line.text for line in leg_view("Coming back", leg, back=True).lines)
+    assert f"departs {return_departure_text(leg)}," in back and f"{hour:02d}:00" in back
+    assert f"around {hour:02d}:00" in last_day_note(leg)
+    road = leg.last_mile.hours if leg.last_mile else 0
+    assert last_day_end(leg) == max(0, min(16 * 60, (hour - road - (2 if leg.mode == "flight" else 1)) * 60))
 
 
 def test_last_day_never_later_than_16_and_16_without_a_return_leg():
