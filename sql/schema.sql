@@ -65,10 +65,22 @@ ALTER TABLE usage DROP COLUMN IF EXISTS user_name;
 ALTER TABLE usage ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id);
 CREATE UNIQUE INDEX IF NOT EXISTS usage_user_day ON usage (user_id, day);  -- the add_run upsert's conflict target
 
+-- One row per (run, case, system), written by scripts/run_evals.py; metrics = yatra/evals.py score().
 CREATE TABLE IF NOT EXISTS eval_runs (
-  id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ DEFAULT now(),
-  version TEXT, mode TEXT,          -- 'agent' or 'baseline'
-  pass_rate REAL, avg_retries REAL,
-  avg_llm_calls REAL, avg_latency_ms INT
+  id SERIAL PRIMARY KEY,
+  run_id TEXT, git_sha TEXT,        -- git_sha ends in -dirty when the tree had uncommitted changes
+  provider TEXT, model TEXT,        -- LLM_PROVIDER, and the model name(s) the calls reported
+  case_id TEXT, system TEXT,        -- system: 'yatra' or 'baseline'
+  metrics JSONB,
+  created_at TIMESTAMPTZ DEFAULT now()
 );
+-- Day 4: the Day 1 per-run summary columns were never written; switch an existing table to per-case rows.
+ALTER TABLE eval_runs DROP COLUMN IF EXISTS run_at, DROP COLUMN IF EXISTS version, DROP COLUMN IF EXISTS mode,
+  DROP COLUMN IF EXISTS pass_rate, DROP COLUMN IF EXISTS avg_retries, DROP COLUMN IF EXISTS avg_llm_calls,
+  DROP COLUMN IF EXISTS avg_latency_ms;
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS run_id TEXT, ADD COLUMN IF NOT EXISTS git_sha TEXT,
+  ADD COLUMN IF NOT EXISTS provider TEXT, ADD COLUMN IF NOT EXISTS model TEXT,
+  ADD COLUMN IF NOT EXISTS case_id TEXT, ADD COLUMN IF NOT EXISTS system TEXT,
+  ADD COLUMN IF NOT EXISTS metrics JSONB, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+CREATE INDEX IF NOT EXISTS eval_runs_run_id ON eval_runs (run_id);
 -- LangGraph checkpoint tables are created by PostgresSaver.setup(), run by postgres_checkpointer() (yatra/graph/build.py)

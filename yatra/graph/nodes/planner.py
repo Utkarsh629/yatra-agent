@@ -43,7 +43,8 @@ The rules still apply:
 RULES = """- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
 - Day 1 starts no earlier than the chosen outbound option's "day1_starts_from" time (arrival plus
   time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
-- On day {days}, every activity ends by {cutoff}: the return departure time is unknown.
+- On day {days}, every activity ends by the chosen return option's "last_day_ends_by" (it leaves time for the
+  road to the station or airport and the train or flight home); never later than {cutoff}.
 - Don't list the journey as activities: arriving, departing, and transfers between {hubs} and
   {destination} are already in the plan's transport. Plan only time at the destination. A sightseeing
   ride (e.g. a heritage train) is fine as an activity on a middle day.
@@ -169,12 +170,11 @@ def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, lis
         assumptions.append(f"Pace not given; planned at a {DEFAULT_PACE} pace.")
     if request.origin is None:
         assumptions.append("Starting city not given; transport not priced.")
-    assumptions.append(f"Return departure time unknown; the last day ends by {LAST_DAY_ENDS_BY}.")
 
     facts = trip_facts(request, destination, days, pace)
     rules = RULES.format(
         days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
-        light_max=light_day_limit(pace), road_kmph=round(load_rates().last_mile.speed_kmph),
+        light_max=light_day_limit(pace), road_kmph=round(load_rates().last_mile.hill_speed_kmph),
         hubs=hub_names(destination),
         group_rules=group_rules(request),
         destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),

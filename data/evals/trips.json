@@ -1,0 +1,80 @@
+{
+  "note": "Eval cases for scripts/run_evals.py. Every message names a month and year so seasonal rules don't drift with today's date. expect.route is the first turn's route; budget_total_inr is the case's own number (an Intake mistake can't move the bar). destination = the place named in the message (null for 'suggest somewhere'), checked against the dataset by tests/test_evals.py.",
+  "cases": [
+    {
+      "id": "seniors-shimla", "tags": ["named", "seniors", "comfortable"], "origin": "Delhi", "destination": "Shimla",
+      "message": "We are 4 people from Delhi: me, my wife and my parents in their 70s. Dad can't walk much. Shimla for 5 days in March 2027, budget ₹70,000 total.",
+      "expect": {"route": "plan", "budget_total_inr": 70000}
+    },
+    {
+      "id": "seniors-haridwar", "tags": ["named", "seniors", "tight"], "origin": "Delhi", "destination": "Haridwar",
+      "message": "Planning Haridwar for 3 days in October 2027 from Delhi with my elderly parents, 3 of us. Mom has knee problems, so nothing with many steps. Budget 25k total.",
+      "expect": {"route": "plan", "budget_total_inr": 25000}
+    },
+    {
+      "id": "seniors-udaipur", "tags": ["named", "seniors", "comfortable"], "origin": "Mumbai", "destination": "Udaipur",
+      "message": "Mumbai to Udaipur, 4 days in November 2027. 5 people including my grandparents who are over 80, they need easy days. ₹1,10,000 total.",
+      "expect": {"route": "plan", "budget_total_inr": 110000}
+    },
+    {
+      "id": "shimla-kalka", "tags": ["named", "regression:kalka-repeat"], "origin": "Delhi", "destination": "Shimla",
+      "message": "Delhi to Shimla by train, 4 days in May 2027, 2 adults, budget ₹35,000.",
+      "expect": {"route": "plan", "budget_total_inr": 35000}
+    },
+    {
+      "id": "tight-goa", "tags": ["named", "tight", "friends"], "origin": "Mumbai", "destination": "Goa",
+      "message": "4 friends from Mumbai, Goa for 3 days in February 2027, total budget ₹42,000. Cheapest travel is fine.",
+      "expect": {"route": "plan", "budget_total_inr": 42000}
+    },
+    {
+      "id": "impossible-leh", "tags": ["named", "impossible-budget"], "origin": "Delhi", "destination": "Leh",
+      "message": "6 of us from Delhi want to do Leh for 7 days in June 2027. Total budget ₹5,000.",
+      "expect": {"route": "plan", "budget_total_inr": 5000, "budget_impossible": true}
+    },
+    {
+      "id": "kids-ooty", "tags": ["named", "kids", "comfortable"], "origin": "Bengaluru", "destination": "Ooty",
+      "message": "Family of 4 from Bengaluru, 2 adults and 2 kids aged 6 and 9. Ooty for 5 days in April 2027, budget ₹1,00,000.",
+      "expect": {"route": "plan", "budget_total_inr": 100000}
+    },
+    {
+      "id": "solo-rishikesh", "tags": ["named", "solo"], "origin": "Delhi", "destination": "Rishikesh",
+      "message": "Solo trip from Delhi to Rishikesh, 4 days in October 2027, just me, budget ₹15,000.",
+      "expect": {"route": "plan", "budget_total_inr": 15000}
+    },
+    {
+      "id": "hinglish-ooty", "tags": ["named", "hinglish", "kids", "regression:language"], "origin": "Bengaluru", "destination": "Ooty",
+      "message": "Ooty jaana hai 4 din, March 2027 mein. Hum 2 log aur 2 bachhe hain, Bengaluru se. Budget 50k total.",
+      "expect": {"route": "plan", "budget_total_inr": 50000}
+    },
+    {
+      "id": "hinglish-discover", "tags": ["discover", "hinglish", "regression:language"], "origin": "Delhi", "destination": null,
+      "message": "Kuch pahadi jagah batao, December 2027 mein jaana hai. Delhi se 3 log, 4 din, budget 45k total.",
+      "expect": {"route": "discover", "budget_total_inr": 45000}
+    },
+    {
+      "id": "discover-hill", "tags": ["discover", "comfortable"], "origin": "Kolkata", "destination": null,
+      "message": "Suggest a hill station for May 2027. We're 4 adults from Kolkata, 5 days, ₹80,000 total.",
+      "expect": {"route": "discover", "budget_total_inr": 80000}
+    },
+    {
+      "id": "discover-beach-kids", "tags": ["discover", "kids"], "origin": "Chennai", "destination": null,
+      "message": "Suggest a beach for January 2027. Family of 4 from Chennai with 2 kids, 4 days, budget ₹70,000.",
+      "expect": {"route": "discover", "budget_total_inr": 70000}
+    },
+    {
+      "id": "discover-heritage-tight", "tags": ["discover", "tight"], "origin": "Pune", "destination": null,
+      "message": "Somewhere with old forts and history in November 2027. 2 people from Pune, 3 days, budget ₹20,000 total.",
+      "expect": {"route": "discover", "budget_total_inr": 20000}
+    },
+    {
+      "id": "unknown-lakshadweep", "tags": ["named", "not-in-data"], "origin": "Bengaluru", "destination": "Lakshadweep",
+      "message": "Lakshadweep for 5 days in January 2027, 2 adults from Bengaluru, budget ₹90,000.",
+      "expect": {"route": "plan", "budget_total_inr": 90000, "refuse": true}
+    },
+    {
+      "id": "missing-budget", "tags": ["named", "missing-field"], "origin": "Delhi", "destination": "Nainital",
+      "message": "Planning Nainital for 4 days in October 2027 with my family, 4 of us from Delhi.",
+      "expect": {"route": "clarify", "budget_total_inr": null}
+    }
+  ]
+}

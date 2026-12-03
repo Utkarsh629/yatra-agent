@@ -8,7 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from yatra.models import Destination, Pace, TripRequest
-from yatra.tools.transport import Mode, TransportOption, assumed_departure, flights_url, mode_label
+from yatra.tools.transport import (
+    LATEST_LAST_DAY_END_MINUTES, Mode, TransportOption, assumed_departure, clock, flights_url, last_day_end,
+    last_day_reason, mode_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +24,7 @@ def light_day_limit(pace: Pace) -> int:
 
 
 DEFAULT_PACE: Pace = "moderate"  # used when the user never gave a pace (labeled)
-LAST_DAY_ENDS_BY = "16:00"  # the return departure time is unknown (labeled cutoff)
+LAST_DAY_ENDS_BY = clock(LATEST_LAST_DAY_END_MINUTES)  # the latest the last day may end; earlier when the road to the hub is long
 
 
 # ---- What the LLM writes ----
@@ -241,6 +244,7 @@ def build_itinerary(
     )
     if return_trip is not None:
         assumptions.append("Return fare and journey time assumed the same as the outbound direction.")
+    assumptions.append(f"The last day ends by {clock(last_day_end(return_trip))}: {last_day_reason(return_trip)}.")
     assumptions.append("All prices are estimates; check live prices before booking.")
 
     return Itinerary(

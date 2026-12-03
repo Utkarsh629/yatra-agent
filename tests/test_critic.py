@@ -1,11 +1,13 @@
 import pytest
 
 from yatra.critic import check_access_claims, check_arrival_day, check_budget, check_coverage, check_days, \
-    check_itinerary, check_last_day, check_mobility, check_overlaps, check_pace, check_repeats, check_transport, \
-    place_names, route_words
+    check_itinerary, check_last_day, check_mobility, check_overlaps, check_pace, check_repeats, check_transfers, \
+    check_transport, place_names, route_words
 from yatra.itinerary import Activity, DayPlan, PlannerDraft, build_itinerary
 from yatra.models import Destination, Member, TripRequest
-from yatra.tools.transport import LastMile, TransportOption, departure_hour, for_model, journey_end
+from yatra.tools.transport import (
+    LastMile, TransportOption, departure_hour, for_model, journey_end, last_day_end, load_rates, road_speed,
+)
 
 # Made-up data (not data/), so spot-check edits can't break these tests.
 HILLPUR = Destination(
@@ -122,10 +124,83 @@ def test_run_4_day_2_breaks_the_moderate_pace():
     assert [p.message for p in problems] == ["Day 2 has 8 activities; the moderate pace allows at most 4."]
 
 
-def test_last_day_must_end_by_16():
+def test_last_day_ends_in_time_for_the_road_and_the_return_train():
+    """Return assumed 19:00, 2.5 h road to Foot Station, 1 h at the station: leave by 15:30."""
     days = easy_days(3)
-    days[2] = DayPlan(day=3, title="Leave", activities=[act("14:30", "16:00", "Board train"), act("16:00", "18:00", "Train")])
-    assert checks(check_last_day(itinerary(days=days))) == [("fail", "last_day")]
+    days[2] = DayPlan(day=3, title="Leave", activities=[act("13:00", "15:30", "Mall walk"), act("15:00", "16:00", "Ridge views")])
+    problems = check_last_day(itinerary(days=days))
+    assert checks(problems) == [("fail", "last_day")]
+    assert problems[0].fixable
+    assert problems[0].message == (
+        "Day 3: 'Ridge views' ends at 16:00; the last day must end by 15:30 (about 80 km (~2.5 h) by road to Foot "
+        "Station, then 1 h at the station before the return train, which is assumed to leave around 19:00). "
+        "End it earlier or move it to another day.")
+
+
+def test_last_day_never_later_than_16_and_16_without_a_return_leg():
+    in_town = TRAIN.model_copy(update={"last_mile": None})  # 19:00 - 0 h road - 1 h = 18:00, capped at 16:00
+    assert last_day_end(in_town) == 16 * 60
+    assert last_day_end(None) == 16 * 60
+    days = easy_days(3)
+    days[2] = DayPlan(day=3, title="Leave", activities=[act("14:30", "16:00", "Walk"), act("16:00", "17:00", "Tea")])
+    assert checks(check_last_day(itinerary(days=days, back=None))) == [("fail", "last_day")]
+
+
+def test_known_return_slot_and_flight_buffer():
+    assert last_day_end(TRAIN.model_copy(update={"return_slot": "evening"})) == (18 - 2.5 - 1) * 60  # 14:30
+    assert last_day_end(FLIGHT) == 16 * 60  # in town (no road leg): 19:00 - 2 h airport buffer = 17:00, capped
+    far = FLIGHT.model_copy(update={"last_mile": LastMile(km=300, fare_per_person_inr=1500, hours=10)})
+    assert last_day_end(far) == (19 - 10 - 2) * 60  # 07:00: the last day is for travel
+    assert last_day_end(TRAIN.model_copy(update={"last_mile": LastMile(km=600, fare_per_person_inr=1, hours=20)})) == 0
+
+
+def test_planner_is_told_the_same_last_day_time():
+    assert for_model(TRAIN)["last_day_ends_by"] == "15:30"
+
+
+@pytest.mark.parametrize("day_number, title, flagged", [
+    (3, "Check-out and travel to Foot Station for departure", True),
+    (3, "Drive to the station", True),
+    (1, "Arrive at Foot Station, taxi to the hotel", True),
+    (3, "Hotel check-out", False),  # no hub: not the transfer
+    (3, "Walk on the Ridge", False),
+    (2, "Drive to the station", False),  # a middle day is not a transfer day
+])
+def test_transfer_activities(day_number, title, flagged):
+    days = easy_days(3)
+    days[day_number - 1] = DayPlan(day=day_number, title="t", activities=[act("11:00", "12:00", title)])
+    problems = check_transfers(itinerary(days=days))
+    assert checks(problems) == ([("fail", "transfer")] if flagged else [])
+    if flagged and day_number == 3:
+        assert problems[0].message.endswith("(about 2.5 h by road). Remove it and end the day's activities by 15:30.")
+
+
+def test_describing_words_are_not_places():
+    """From eval run 20261203-2640c9: 'Himalayan' on days 2 and 3 was flagged as a repeated place."""
+    assert place_names("Mahasu Peak viewpoint – short walk to panoramic Himalayan vista") == {"mahasu peak"}
+    assert place_names("Scenic Colonial walk to Christ Church") == {"christ church"}
+    days = easy_days(4)
+    days[1] = DayPlan(day=2, title="t", activities=[act("11:00", "12:00", "Mahasu Peak – short walk to panoramic Himalayan vista")])
+    days[2] = DayPlan(day=3, title="t", activities=[act("11:00", "12:00", "Jakhu Temple – climb to the giant Himalayan wolf statue")])
+    assert check_repeats(itinerary(days=days, request=TripRequest(days=4, group_size=4)), TripRequest(days=4)) == []
+
+
+def test_a_real_place_after_a_describing_word_still_repeats():
+    days = easy_days(4)
+    days[1] = DayPlan(day=2, title="t", activities=[act("11:00", "12:00", "Colonial walk on Mall Road")])
+    days[2] = DayPlan(day=3, title="t", activities=[act("11:00", "12:00", "Mall Road shopping")])
+    problems = check_repeats(itinerary(days=days, request=TripRequest(days=4, group_size=4)), TripRequest(days=4))
+    assert checks(problems) == [("fail", "repeat")]
+
+
+def test_road_speed_by_terrain():
+    rates = load_rates().last_mile
+    assert road_speed(HILLPUR, rates) == rates.hill_speed_kmph == 30
+    plains = HILLPUR.model_copy(update={"type": "heritage", "name": "Plainpur"})
+    assert road_speed(plains, rates) == rates.plains_speed_kmph == 50
+    for name in ("Kedarnath", "Majuli", "Sundarbans", "Dandeli", "Kanha"):  # slow roads, not hill types
+        assert road_speed(plains.model_copy(update={"name": name}), rates) == 30, name
+    assert road_speed(plains.model_copy(update={"name": "Omkareshwar"}), rates) == 50
 
 
 # ---- arrival day: fail only while still travelling; the rest rests on assumed times ----

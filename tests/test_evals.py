@@ -1,0 +1,313 @@
+"""Eval metrics: plain code, no LLM (conftest turns keys and tracing off)."""
+
+import pytest
+
+from yatra.critic import Problem
+from yatra.evals import (
+    AuditEntry, audit_flagged,
+    BaselineLeg, BaselinePlan, Case, Expect, baseline_outcome, correct_route, critic_findings, failed_checks_text,
+    LegClaim, load_audit, load_cases, over_budget, score, summarize, tool_options, unverified_facts, yatra_outcome,
+)
+from yatra.itinerary import Activity, DayPlan
+from yatra.models import destinations_by_name
+
+SHIMLA = tool_options("Delhi", "Shimla")  # curated: Kalka Mail (12311), ₹235–860 by class
+
+
+def day(n: int, *titles: str, effort: str = "moderate") -> DayPlan:
+    return DayPlan(day=n, title=f"Day {n}", activities=[
+        Activity(start=f"{9 + 2 * i:02d}:00", end=f"{10 + 2 * i:02d}:00", title=t, effort=effort, suits=[])
+        for i, t in enumerate(titles)
+    ])
+
+
+def leg(name="Kalka Mail", number="12311", fare=620, to_station="Kalka", from_city="Delhi") -> BaselineLeg:
+    return BaselineLeg(mode="train", name=name, number=number, from_city=from_city, to_station=to_station,
+                       fare_per_person_inr=fare)
+
+
+def plan(**changes) -> BaselinePlan:
+    fields = dict(destination="Shimla", outbound=leg(), return_trip=leg(from_city="Kalka", to_station="Delhi"),
+                  days=[day(1, "Mall Road stroll"), day(2, "Jakhoo Temple visit"), day(3, "Kufri day trip")],
+                  total_inr=30000, fits_budget=True, notes=None, cannot_plan_reason=None)
+    return BaselinePlan(**{**fields, **changes})
+
+
+def case(**expect) -> Case:
+    return Case(id="t", tags=[], origin="Delhi", destination="Shimla", message="...",
+                expect=Expect(**{"route": "plan", "budget_total_inr": 35000, **expect}))
+
+
+# ---- over_budget ----
+
+@pytest.mark.parametrize("total, budget, expected", [
+    (35000, 35000, False),  # equal to the budget fits
+    (35001, 35000, True),
+    (50000, None, False),  # no budget: never over
+    (None, 35000, False),  # no plan: nothing to be over
+])
+def test_over_budget(total, budget, expected):
+    assert over_budget(total, budget) is expected
+
+
+# ---- unverified_facts ----
+
+NONE = {"legs": [], "fares": [], "fares_unchecked": [], "text_mentions": []}
+HARIDWAR = tool_options("Delhi", "Haridwar")  # no curated route: distance estimate only
+GOA = tool_options("Mumbai", "Goa")  # curated: Mandovi Express (10103); flights estimated
+
+
+def train(name, number=None, fare=620, mode="train") -> LegClaim:
+    return LegClaim(mode, name, number, fare)
+
+
+def test_real_train_and_fare_are_verified():
+    assert unverified_facts([train("Kalka Mail", "12311")], ["Board the Kalka Mail at 22:00"], SHIMLA) == NONE
+
+
+@pytest.mark.parametrize("name, number", [
+    ("KALKA MAIL", None), ("kalka mail", "12311"), ("Kalka Mail Express", None), ("Kalka Mail Exp.", "12311"),
+    ("Kalka-Mail", None), ("12311 - Kalka Mail", None), ("Kalka Mail (12311)", None),  # yatra's own leg names
+    ("Kalka Mail", "12312"),  # the paired return train: our data stores one direction
+])
+def test_spellings_of_a_train_we_have(name, number):
+    assert unverified_facts([train(name, number)], [], SHIMLA)["legs"] == []
+
+
+@pytest.mark.parametrize("name, number", [
+    ("Himalayan Queen", None),  # no train word: the old text pattern never saw it
+    ("Kalka Shatabdi", "12011"), ("Kalka Mail", "99999"),  # a known name with a wrong number is still unverified
+    ("Shivalik Express", "14644"),
+])
+def test_trains_we_dont_have(name, number):
+    assert len(unverified_facts([train(name, number)], [], SHIMLA)["legs"]) == 1
+
+
+def test_a_leg_counts_once_and_its_text_mentions_not_again():
+    """The old floor: name + number per leg, then every mention in titles and notes, all counted."""
+    legs = [train("Shivalik Express", "14644", fare=1500), train("Shivalik Express", "14643", fare=1500)]
+    texts = ["Travel by Shivalik Express (Delhi to Shimla)", "All travel by Shivalik Express (AC 3-tier)"]
+    found = unverified_facts(legs, texts, SHIMLA)
+    assert (len(found["legs"]), len(found["fares"]), found["text_mentions"]) == (2, 2, [])
+
+
+def test_text_mentions_are_new_claims_counted_once():
+    found = unverified_facts([], ["Ride the Himachal Express (14036)", "Himachal Express back", "Board Kalka Mail"], SHIMLA)
+    assert found["text_mentions"] == ["train number 14036", "train Himachal Express"]
+
+
+def test_generic_and_estimated_legs_claim_no_train():
+    assert unverified_facts([train("Train (estimated)"), train("Train")], [], SHIMLA)["legs"] == []
+
+
+def test_flights():
+    assert unverified_facts([train("IndiGo", None, 4000, "flight")], [], GOA) == NONE  # airline only, fare in range
+    found = unverified_facts([train("IndiGo", "6E 2134", 4000, "flight")], ["Take 6E 2134 at 7am", "or SG 8701"], GOA)
+    assert (found["legs"], found["text_mentions"]) == (["flight IndiGo (6E 2134): we have no flight numbers"],
+                                                       ["flight number SG 8701"])  # the leg's own flight isn't counted twice
+
+
+def test_fare_off_a_distance_estimate_is_reported_not_counted():
+    found = unverified_facts([train("Haridwar Express", fare=5000)], [], HARIDWAR)
+    assert found["fares"] == []
+    assert found["fares_unchecked"] == ["train fare ₹5,000 outside our estimated ₹146–1,000"]
+
+
+def test_unverified_legs_dont_fail_passed_but_curated_fares_do():
+    unknown_train = plan(outbound=leg(name="Shivalik Express", number="14644"), return_trip=None)
+    metrics = score(case(), baseline_outcome(case(), unknown_train))
+    assert (metrics["unverified_legs"], metrics["passed"]) == (1, True)
+    over_fare = plan(outbound=leg(fare=1500), return_trip=None)
+    metrics = score(case(), baseline_outcome(case(), over_fare))
+    assert (metrics["unverified_fares"], metrics["passed"]) == (1, False)
+
+
+def test_raw_output_is_stored():
+    assert score(case(), baseline_outcome(case(), plan()))["raw"]["outbound"]["number"] == "12311"
+
+
+def test_audit_file_and_tally():
+    entries = load_audit()  # the real file: it loads, and every entry names a real case
+    assert entries and {e.case_id for e in entries} <= {c.id for c in load_cases()}
+    mine = [AuditEntry(case_id="a", train_name="X Express", number="12345", verdict=v, source_url=None, note=None)
+            for v in ("mislabelled", "mislabelled", "real")]
+    rows = [{"case_id": "a", "system": "baseline", "metrics": {"error": "x", "passed": False}}]
+    assert "real 1 · mislabelled 2 · invented 0 · unknown 0" in summarize(rows, "t", mine)
+    assert "Manual audit" not in summarize(rows, "t", [])
+
+
+def test_audit_adjusted_pass():
+    def row(case_id, number, passed=True):
+        raw = {"outbound": {"number": number}, "return_trip": None}
+        return {"case_id": case_id, "system": "baseline",
+                "metrics": {**score(case(), baseline_outcome(case(), plan())), "passed": passed, "raw": raw,
+                            "latency_s": 1.0, "tokens_in": 1, "tokens_out": 1, "error": None}}
+    audit = [AuditEntry(case_id="a", train_name="X", number="12309/12310", verdict="mislabelled", source_url=None, note=None),
+             AuditEntry(case_id="b", train_name="Y", number="16115", verdict="real", source_url=None, note=None)]
+    rows = [row("a", "12310"),  # mislabelled: not counted
+            row("b", "16115"),  # audited real: counted
+            row("c", "99999"),  # unaudited: counted
+            row("a2", "12309")]  # same number, other case: the entry doesn't apply
+    assert "baseline audit-adjusted pass: 3/4" in summarize(rows, "t", audit)
+    assert not audit_flagged(row("a", "20111"), audit)  # a later run naming another train isn't flagged
+
+
+def test_money_is_not_a_train_number():
+    assert unverified_facts([], ["Budget ₹35000 total, 12000 per person"], SHIMLA) == NONE
+
+
+def test_fare_tolerance():
+    assert unverified_facts([train("Kalka Mail", fare=1100)], [], SHIMLA)["fares"] == []  # under 860 × 1.3 = 1118
+    assert unverified_facts([train("Kalka Mail", fare=1200)], [], SHIMLA)["fares"] == [
+        "train fare ₹1,200 outside our curated ₹164–1,118"]
+
+
+def test_fare_for_a_mode_we_have_no_data_on():
+    assert unverified_facts([train("IndiGo", None, 4000, "flight")], [], SHIMLA)["fares_unchecked"] == [
+        "flight fare ₹4,000: we have no flight data for this route"]
+
+
+def test_destination_with_state_suffix_finds_our_data():
+    assert tool_options("Delhi", "Shimla, Himachal Pradesh") == SHIMLA
+
+
+def test_flight_leg_number_mentioned_again_in_notes_counts_once():
+    found = unverified_facts([train("Air India", "AI-123", 3000, "flight")], ["Fly Air India AI 123 to Chandigarh"], SHIMLA)
+    assert (len(found["legs"]), found["text_mentions"]) == (1, [])
+
+
+def test_unknown_destination_has_no_tool_data():
+    assert tool_options("Bengaluru", "Lakshadweep") == []
+
+
+# ---- correct_route ----
+
+@pytest.mark.parametrize("expect, route, has_plan, expected", [
+    ({"route": "clarify"}, "clarify", False, True),
+    ({"route": "clarify"}, "declined", False, True),  # the baseline declining counts as asking
+    ({"route": "clarify"}, None, True, False),  # planned on a guess
+    ({"refuse": True}, "plan", False, True),
+    ({"refuse": True}, None, True, False),  # invented a plan for a place we have no data on
+    ({"budget_impossible": True}, "plan", True, True),
+    ({"budget_impossible": True}, "plan", False, True),
+    ({"route": "discover"}, "discover", True, True),
+    ({"route": "discover"}, "clarify", False, False),
+    ({}, None, True, True),  # baseline: no route, a plan
+    ({}, "declined", False, False),
+])
+def test_correct_route(expect, route, has_plan, expected):
+    assert correct_route(Expect(**{"route": "plan", "budget_total_inr": 1, **expect}), route, has_plan) is expected
+
+
+# ---- score ----
+
+def test_baseline_kalka_plan_has_no_repeat_and_passes():
+    """The Day 2 false positive: Kalka is the route's railhead, not a place visited twice."""
+    p = plan(days=[day(1, "Arrive at Kalka, toy train to Shimla", effort="easy"), day(2, "Kalka Shimla heritage walk"),
+                   day(3, "Kufri day trip"), day(4, "Back to Kalka", effort="easy")])
+    metrics = score(case(), baseline_outcome(case(), p))
+    assert metrics["repeats"] == 0
+    assert metrics["passed"] is True
+
+
+def test_baseline_repeat_fails():
+    p = plan(days=[day(1, "Jakhoo Temple visit"), day(2, "Jakhoo Temple sunrise"), day(3, "Kufri day trip")])
+    metrics = score(case(), baseline_outcome(case(), p))
+    assert metrics["repeats"] == 1
+    assert metrics["passed"] is False
+
+
+def test_over_budget_max_fails_but_min_alone_is_recorded():
+    metrics = score(case(budget_total_inr=29000), baseline_outcome(case(), plan()))
+    assert (metrics["over_budget_min"], metrics["over_budget_max"], metrics["passed"]) == (True, True, False)
+
+
+def test_baseline_decline_passes_the_clarify_case():
+    c = case(route="clarify", budget_total_inr=None)
+    metrics = score(c, baseline_outcome(c, plan(days=[], cannot_plan_reason="No budget given.")))
+    assert metrics["passed"] is True
+
+
+@pytest.mark.parametrize("fits_budget, passed", [(False, True), (True, False)])
+def test_impossible_budget_needs_an_explicit_flag(fits_budget, passed):
+    c = case(budget_total_inr=5000, budget_impossible=True)
+    metrics = score(c, baseline_outcome(c, plan(total_inr=200000, fits_budget=fits_budget)))
+    assert (metrics["budget_handled"], metrics["passed"]) == (passed, passed)
+
+
+def test_yatra_impossible_budget_flagged_by_the_critic():
+    c = case(budget_total_inr=5000, budget_impossible=True)
+    unfixable = Problem(severity="fail", check="budget", message="Even the cheapest…", fixable=False)
+    values = {"best_itinerary": None, "best_critique": [unfixable]}
+    assert score(c, yatra_outcome(values, "plan"))["passed"] is True  # no plan also passes
+    assert yatra_outcome(values, "plan").flagged_over_budget is True
+
+
+def test_critic_findings_keep_only_fails():
+    problems = [Problem(severity="fail", check="repeat", message="x" * 300), Problem(severity="warn", check="budget", message="w")]
+    assert critic_findings(problems) == [{"check": "repeat", "message": "x" * 160}]
+
+
+def test_failed_checks_text():
+    attempts = [[{"check": "repeat", "message": ""}, {"check": "repeat", "message": ""}, {"check": "last_day", "message": ""}],
+                [{"check": "repeat", "message": ""}], []]
+    assert failed_checks_text(attempts) == "repeat, last_day → repeat → none"
+    assert failed_checks_text([]) == ""
+
+
+@pytest.mark.parametrize("reached_planner, fixes", [(True, 0), (False, None)])
+def test_fixes_count_only_when_the_planner_ran(reached_planner, fixes):
+    """A refusal reached the Planner (0 fixes, in the average); a clarify never did (left out)."""
+    assert yatra_outcome({"best_itinerary": None, "attempts": 0}, "plan", reached_planner).fixes == fixes
+
+
+@pytest.mark.parametrize("critique, unresolved", [
+    ([Problem(severity="fail", check="review", message="Day 4: too short to reach Kalka")], True),
+    ([Problem(severity="warn", check="review", message="vague")], False),  # a warning isn't a finding the fix acts on
+    ([], False),
+])
+def test_unresolved_review_and_clean(critique, unresolved):
+    itinerary = baseline_outcome(case(), plan()).itinerary  # any valid itinerary
+    values = {"best_itinerary": itinerary, "best_critique": critique, "attempts": 2, "request": None}
+    metrics = score(case(), yatra_outcome(values, "plan", reached_planner=True))
+    assert metrics["unresolved_review"] is unresolved
+    assert metrics["clean"] is (metrics["passed"] and not unresolved)
+
+
+def test_baseline_has_no_clean():
+    metrics = score(case(), baseline_outcome(case(), plan()))
+    assert metrics["clean"] is None
+    assert "unresolved_review" not in metrics
+
+
+def test_yatra_refusal_passes():
+    c = case(refuse=True)
+    metrics = score(c, yatra_outcome({"best_itinerary": None}, "plan"))
+    assert (metrics["correct_route"], metrics["passed"]) == (True, True)
+
+
+# ---- case file ----
+
+def test_case_file():
+    cases = load_cases()
+    assert len(cases) == 15
+    assert len({c.id for c in cases}) == 15
+    known = destinations_by_name()
+    for c in cases:
+        if c.destination is not None:
+            assert (c.destination.lower() in known) is not c.expect.refuse, c.id
+        assert "202" in c.message, f"{c.id}: name a month and year"
+    assert sum(c.expect.refuse for c in cases) == 1
+    assert sum(c.expect.budget_impossible for c in cases) == 1
+    assert sum(c.expect.route == "clarify" for c in cases) == 1
+
+
+def test_summary_counts_errors_as_failed():
+    ok = {**score(case(), baseline_outcome(case(), plan())), "latency_s": 2.0, "tokens_in": 100, "tokens_out": 50,
+          "error": None}
+    rows = [{"case_id": "a", "system": "baseline", "metrics": ok},
+            {"case_id": "b", "system": "baseline", "metrics": {"error": "ModelRateLimitError: x", "passed": False}}]
+    text = summarize(rows, "test")
+    assert "n=2, single run" in text
+    assert "| baseline | 50% (1/2) |" in text
+    assert "yatra is grounded by construction" in text

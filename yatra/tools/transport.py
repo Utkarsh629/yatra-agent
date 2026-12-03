@@ -46,6 +46,7 @@ class TrainRoute(BaseModel):
     train: str
     number: str
     slot: Slot
+    return_slot: Slot | None = None  # the return train's rough departure from the station; None = not known yet
     hours: float = Field(gt=0)
     fares_inr: dict[TrainClass, int]
     # Set (with the reason) when the rail path is far from the straight line to the town, so the
@@ -81,7 +82,9 @@ class FlightRates(BaseModel):
 class LastMileRates(BaseModel):
     min_km: int  # hubs closer than this are "in town": no separate leg
     per_km_per_person_inr: float
-    speed_kmph: float
+    hill_speed_kmph: float  # hill destinations and slow_road_destinations (estimate)
+    plains_speed_kmph: float  # everything else (estimate)
+    slow_road_destinations: list[str] = []  # mountain or ghat roads though the type isn't "hill"
 
 
 class Rates(BaseModel):
@@ -162,6 +165,7 @@ class TransportOption(BaseModel):
     source: Literal["curated", "distance_estimate"]  # every price is shown as "estimated" either way
     check_live_url: str
     last_mile: LastMile | None = None
+    return_slot: Slot | None = None  # curated trains only, when known: the return train's departure from the hub
 
 
 class TransportResult(BaseModel):
@@ -187,11 +191,19 @@ def half_hours(hours: float) -> float:
     return round(hours * 2) / 2
 
 
-def last_mile(km: int | None, rates: LastMileRates) -> LastMile | None:
+def road_speed(destination: Destination, rates: LastMileRates) -> float:
+    """km/h on the road leg: hill roads are slow (estimates, see data/transport_rates.json).
+    When unsure whether a destination's roads are slow, add it to slow_road_destinations: slower is safer."""
+    slow = destination.type == "hill" or destination.name in rates.slow_road_destinations
+    return rates.hill_speed_kmph if slow else rates.plains_speed_kmph
+
+
+def last_mile(km: int | None, rates: LastMileRates, destination: Destination) -> LastMile | None:
     if km is None or km < rates.min_km:
         return None
     return LastMile(
-        km=km, fare_per_person_inr=round(km * rates.per_km_per_person_inr), hours=half_hours(km / rates.speed_kmph)
+        km=km, fare_per_person_inr=round(km * rates.per_km_per_person_inr),
+        hours=half_hours(km / road_speed(destination, rates)),
     )
 
 
@@ -241,8 +253,10 @@ class StaticRoutes:
                     from_city=r.origin, to_hub=r.station, slot=r.slot, hours=r.hours,
                     fare_min_inr=fare, fare_max_inr=fare, source="curated", check_live_url=IRCTC_URL,
                     last_mile=last_mile(
-                        r.station_km if r.station_km is not None else destination.station_km, self.rates.last_mile
+                        r.station_km if r.station_km is not None else destination.station_km, self.rates.last_mile,
+                        destination,
                     ),
+                    return_slot=r.return_slot,
                 )
                 for r in self.trains if r.origin == origin.name and r.destination == destination.name
                 for travel_class, fare in r.fares_inr.items()  # one option per class
@@ -253,7 +267,7 @@ class StaticRoutes:
                 from_city=r.origin, to_hub=r.airport, hours=r.hours,
                 fare_min_inr=r.fare_min_inr, fare_max_inr=r.fare_max_inr, source="curated",
                 check_live_url=flights_url(r.origin, r.airport),
-                last_mile=last_mile(destination.airport_km, self.rates.last_mile),
+                last_mile=last_mile(destination.airport_km, self.rates.last_mile, destination),
             )
             for r in self.flights if r.origin == origin.name and r.destination == destination.name
         ]
@@ -288,7 +302,7 @@ class DistanceEstimate:
                 fare_min_inr=round(rate.base_inr + rate.per_km_inr * rail_km),
                 fare_max_inr=round(rate.base_inr + rate.per_km_inr * rail_km),
                 source="distance_estimate", check_live_url=IRCTC_URL,
-                last_mile=last_mile(destination.station_km, rates.last_mile),
+                last_mile=last_mile(destination.station_km, rates.last_mile, destination),
             )
             for travel_class, rate in rates.train.items()
         ]
@@ -305,7 +319,7 @@ class DistanceEstimate:
             fare_min_inr=round(midpoint * (1 - flight.range_spread)),
             fare_max_inr=round(midpoint * (1 + flight.range_spread)),
             source="distance_estimate", check_live_url=flights_url(origin.name, destination.name),
-            last_mile=last_mile(destination.airport_km, self.rates.last_mile),
+            last_mile=last_mile(destination.airport_km, self.rates.last_mile, destination),
         )]
 
 
@@ -408,6 +422,45 @@ def day_one_start(leg: TransportOption) -> tuple[bool, float, float]:
     return overnight, arrival, earliest
 
 
+# The last day: leave town in time for the road to the hub plus a buffer before the return departure.
+LATEST_LAST_DAY_END_MINUTES = 16 * 60  # never later than this (the earlier fixed cutoff, kept as a cap)
+ASSUMED_RETURN_DEPARTURE_HOUR = 19  # when the return departure isn't known (labeled)
+HUB_BUFFER_HOURS = {"train": 1, "flight": 2}  # at the station / airport before departure
+
+
+def return_departure(option: TransportOption) -> tuple[int, bool]:
+    """(hour the return train or flight leaves the hub, assumed?)."""
+    if option.return_slot is not None:
+        return SLOT_DEPARTURE_HOUR[option.return_slot], False
+    return ASSUMED_RETURN_DEPARTURE_HOUR, True
+
+
+def last_day_end(option: TransportOption | None) -> float:
+    """Latest end of the last day's activities, in minutes after midnight. The Critic checks the last day
+    against this and the Planner is told the same time (for_model), so the two always agree."""
+    if option is None:
+        return LATEST_LAST_DAY_END_MINUTES
+    hour, _ = return_departure(option)
+    road = option.last_mile.hours if option.last_mile else 0
+    leave_by = (hour - road - HUB_BUFFER_HOURS[option.mode]) * 60
+    return max(0, min(LATEST_LAST_DAY_END_MINUTES, leave_by))
+
+
+def last_day_reason(option: TransportOption | None) -> str:
+    """Why the last day ends when it does, with the numbers (for the Critic's message and the assumptions)."""
+    if option is None:
+        return "the return journey is unknown"
+    hour, assumed = return_departure(option)
+    departs = f"is assumed to leave around {hour:02d}:00" if assumed else f"leaves around {hour:02d}:00"
+    hub = re.split(r"[(;,]", option.to_hub)[0].strip()
+    road = f"about {option.last_mile.km} km (~{option.last_mile.hours:g} h) by road to {hub}, then " if option.last_mile else ""
+    reason = f"{road}{HUB_BUFFER_HOURS[option.mode]} h at the {'airport' if option.mode == 'flight' else 'station'} " \
+             f"before the return {option.mode}, which {departs}"
+    if last_day_end(option) == LATEST_LAST_DAY_END_MINUTES:
+        reason += f"; and never later than {clock(LATEST_LAST_DAY_END_MINUTES)}"
+    return reason
+
+
 def for_model(option: TransportOption) -> dict:
     """Only what the Planner needs to choose an option and time day 1. The link, the source and the
     exact last-mile fare are for code and the user; the model sees the fare only to prefer cheaper ones."""
@@ -418,6 +471,7 @@ def for_model(option: TransportOption) -> dict:
         compact["then_road_hours"] = option.last_mile.hours
     overnight, _, earliest = day_one_start(option)
     compact["day1_starts_from"] = clock(earliest)
+    compact["last_day_ends_by"] = clock(last_day_end(option))  # if chosen for the way back
     if overnight:
         compact["overnight"] = True
     return {key: value for key, value in compact.items() if value is not None}  # drop unknowns

@@ -1,0 +1,198 @@
+"""Run the eval cases through Yatra and/or the one-prompt baseline, store each result in eval_runs,
+and print a markdown summary.
+
+Run: uv run python scripts/run_evals.py --system both --cases shimla-kalka,missing-budget --provider groq
+Resume a run (skips cases already stored without an error): add --run-id <id printed at the start>."""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from datetime import date
+
+import groq
+from langchain_core.callbacks import UsageMetadataCallbackHandler
+from langchain_core.exceptions import ModelRateLimitError
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from psycopg.types.json import Jsonb
+
+from yatra.config import setup_logging
+from yatra.db import connect
+from yatra.evals import (
+    BASELINE_PROMPT, BaselinePlan, Case, baseline_outcome, critic_findings, load_audit, load_cases, score, summarize,
+    yatra_outcome,
+)
+from yatra.events import to_events
+from yatra.graph.build import CHECKPOINT_SERDE, build_graph
+from yatra.llm import PROVIDERS, get_structured, is_bad_generation
+
+RATE_LIMIT_RETRIES = 3
+DEFAULT_WAIT_S = 60.0  # when the error has no retry-after header
+DAILY_QUOTA = re.compile(r"per day|PerDay|\bTPD\b|\bRPD\b", re.I)  # Groq: "tokens per day (TPD)"; Gemini: "...PerDay..."
+
+
+class DailyQuotaExceeded(Exception):
+    pass
+
+
+def git_sha() -> str:
+    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+    return f"{sha}-dirty" if dirty else sha
+
+
+def retry_after_s(error: BaseException) -> float:
+    for e in (error, error.__cause__):  # LangChain's error, or the SDK error it wraps
+        response = getattr(e, "response", None)
+        header = response.headers.get("retry-after") if response is not None else None
+        if header:
+            try:
+                return float(header)
+            except ValueError:
+                pass
+    return DEFAULT_WAIT_S
+
+
+def with_rate_limit_retries(run):
+    """Per-minute limit: wait retry-after and run the whole case again (the LLM cache replays the calls
+    that already finished). A daily quota error stops the run: resume tomorrow with --run-id."""
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return run()
+        except (ModelRateLimitError, groq.RateLimitError) as error:
+            if DAILY_QUOTA.search(str(error)):
+                raise DailyQuotaExceeded(str(error).splitlines()[0][:200]) from error
+            if attempt == RATE_LIMIT_RETRIES:
+                raise
+            wait = retry_after_s(error)
+            print(f"    rate limited; waiting {wait:.0f}s (retry {attempt + 1}/{RATE_LIMIT_RETRIES})", flush=True)
+            time.sleep(wait)
+
+
+def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
+    graph = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE))  # fresh state each attempt; no Neon checkpoints
+    config = {"configurable": {"thread_id": f"eval-{case.id}-{uuid.uuid4().hex[:6]}"}, "callbacks": [usage]}
+
+    reached_planner, critic_attempts = False, []
+
+    def tapped(chunks):
+        """Passes the stream through, noting the Planner and each Critic run's findings (state keeps only the last)."""
+        nonlocal reached_planner
+        for mode, chunk in chunks:
+            if mode == "updates":
+                for node, update in chunk.items():
+                    reached_planner |= node == "planner"
+                    if node == "critic":
+                        critic_attempts.append(critic_findings((update or {}).get("critique", [])))
+            yield mode, chunk
+
+    def turn(text: str) -> str | None:
+        """One chat turn; returns its route. to_events, not turn_events: errors must raise here, not become text."""
+        route = None
+        chunks = graph.stream({"messages": [HumanMessage(text)]}, config, stream_mode=["updates", "custom"])
+        for item in to_events(tapped(chunks)):
+            if item["event"] == "route":
+                route = item["data"]
+        return route
+
+    route = turn(case.message)
+    values = graph.get_state(config).values
+    if route == "discover" and values.get("candidates"):  # non-interactive: take the first pick
+        turn(f"Let's go with {values['candidates'][0].name}")
+        values = graph.get_state(config).values
+    return yatra_outcome(values, route, reached_planner, critic_attempts)
+
+
+def run_baseline(case: Case, usage: UsageMetadataCallbackHandler):
+    # The same one retry on an unparseable reply that Intake gets.
+    llm = get_structured("flash", BaselinePlan).with_retry(
+        retry_if_exception_type=is_bad_generation, stop_after_attempt=2, wait_exponential_jitter=False,
+    )
+    plan = llm.invoke([SystemMessage(BASELINE_PROMPT), HumanMessage(case.message)], config={"callbacks": [usage]})
+    return baseline_outcome(case, plan)
+
+
+RUNNERS = {"yatra": run_yatra, "baseline": run_baseline}
+
+
+def run_case(case: Case, system: str) -> tuple[dict, str | None]:
+    """Scored metrics plus the model name(s) the calls reported."""
+    def attempt():
+        usage = UsageMetadataCallbackHandler()  # per attempt: a retry replays cached calls, counted once
+        start = time.perf_counter()
+        outcome = RUNNERS[system](case, usage)
+        return outcome, usage, time.perf_counter() - start
+
+    try:
+        outcome, usage, latency = with_rate_limit_retries(attempt)
+    except DailyQuotaExceeded:
+        raise
+    except Exception as error:  # one broken case shouldn't stop the run; it is stored and retried on resume
+        lines = str(error).splitlines()
+        return {"error": f"{type(error).__name__}: {lines[0][:300] if lines else ''}", "passed": False}, None
+    tokens = usage.usage_metadata.values()
+    metrics = {**score(case, outcome), "latency_s": round(latency, 2), "error": None,
+               "tokens_in": sum(t["input_tokens"] for t in tokens), "tokens_out": sum(t["output_tokens"] for t in tokens)}
+    return metrics, ",".join(sorted(usage.usage_metadata)) or None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--system", choices=["yatra", "baseline", "both"], default="both")
+    parser.add_argument("--cases", help="comma-separated case ids (default: all)")
+    parser.add_argument("--provider", choices=PROVIDERS, default="groq",
+                        help="default groq: one provider, so a 429 can't silently switch models mid-run")
+    parser.add_argument("--run-id", help="resume this run: cases already stored without an error are skipped")
+    args = parser.parse_args()
+
+    os.environ["LLM_PROVIDER"] = args.provider  # read by get_models on every call
+    os.environ["LLM_CACHE"] = "true"
+    setup_logging()
+
+    cases = load_cases()
+    if args.cases:
+        wanted = args.cases.split(",")
+        unknown = set(wanted) - {c.id for c in cases}
+        if unknown:
+            sys.exit(f"Unknown case ids: {', '.join(sorted(unknown))}")
+        cases = [c for c in cases if c.id in wanted]
+    systems = ["baseline", "yatra"] if args.system == "both" else [args.system]
+    run_id = args.run_id or f"{date.today():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    sha = git_sha()
+    print(f"run {run_id} · git {sha} · provider {args.provider}  (resume: --run-id {run_id})\n", flush=True)
+
+    with connect() as conn:
+        conn.autocommit = True  # each case's row is committed at once, so a crash keeps finished cases for resume
+        done ={(c, s) for c, s in conn.execute(
+            "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL", (run_id,))}
+        try:
+            for case in cases:
+                for system in systems:
+                    if (case.id, system) in done:
+                        print(f"  {case.id} / {system}: done earlier, skipped")
+                        continue
+                    print(f"  {case.id} / {system}…", flush=True)
+                    metrics, model = run_case(case, system)
+                    with conn.transaction():  # replace an earlier errored row for this case
+                        conn.execute("DELETE FROM eval_runs WHERE run_id = %s AND case_id = %s AND system = %s",
+                                     (run_id, case.id, system))
+                        conn.execute(
+                            "INSERT INTO eval_runs (run_id, git_sha, provider, model, case_id, system, metrics) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                            (run_id, sha, args.provider, model, case.id, system, Jsonb(metrics)),
+                        )
+                    verdict = metrics["error"] or ("pass" if metrics["passed"] else "fail")
+                    print(f"    {verdict}", flush=True)
+        except DailyQuotaExceeded as error:
+            print(f"\nDaily quota used up ({error}). Resume tomorrow with: --run-id {run_id}\n")
+        rows = [{"case_id": c, "system": s, "metrics": m} for c, s, m in conn.execute(
+            "SELECT case_id, system, metrics FROM eval_runs WHERE run_id = %s ORDER BY id", (run_id,))]
+    print(summarize(rows, f"Eval run {run_id} · git {sha} · {args.provider}", load_audit()))
+
+
+if __name__ == "__main__":
+    main()

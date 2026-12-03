@@ -1,0 +1,67 @@
+{
+  "note": "Hand checks of trains the baseline named (eval run 20261203-2e5efb). verdict: real = this train runs on this route with this number; mislabelled = the number or name belongs to a different train; invented = no such train; unknown = couldn't confirm. minor_errors: smaller mistakes in an otherwise-right answer. The eval summary prints the tally.",
+  "entries": [
+    {
+      "case_id": "seniors-haridwar", "train_name": "Kalinga Express", "number": "12309/12310",
+      "verdict": "mislabelled", "source_url": null,
+      "note": "12309/12310 is the Patna-New Delhi Tejas Rajdhani, not a Delhi-Haridwar train. Verified by the author."
+    },
+    {
+      "case_id": "seniors-udaipur", "train_name": "Udaipur Express", "number": "12478",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/12478",
+      "note": "12478 is SVDK Katra-Jamnagar SF Express"
+    },
+    {
+      "case_id": "shimla-kalka", "train_name": "Shivalik Express", "number": "14643/14644",
+      "verdict": "unknown", "source_url": null,
+      "note": "could not verify"
+    },
+    {
+      "case_id": "tight-goa", "train_name": "Konkan Kanya Express", "number": "10111/10112",
+      "verdict": "real", "source_url": "https://en.wikipedia.org/wiki/Konkan_Kanya_Express",
+      "note": "correct train",
+      "minor_errors": "outdated number: renumbered 20111/20112 in Jan 2023"
+    },
+    {
+      "case_id": "kids-ooty", "train_name": "Mysore-Mettupalayam Express", "number": "12687",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/12687",
+      "note": "12687 is Madurai-Chandigarh SF Express"
+    },
+    {
+      "case_id": "solo-rishikesh", "train_name": "Rishikesh Express", "number": "12427/12428",
+      "verdict": "mislabelled", "source_url": "https://ixigo.com/trains/12427",
+      "note": "12427 is Rewa-Anand Vihar Express"
+    },
+    {
+      "case_id": "hinglish-ooty", "train_name": "KSR Bengaluru-Coimbatore Intercity", "number": "12679/12680",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/12679",
+      "note": "12679 is Chennai Central-Coimbatore Intercity"
+    },
+    {
+      "case_id": "hinglish-discover", "train_name": "Kalka Mail", "number": "12345",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/SaraighatExpress-12345",
+      "note": "12345 is Saraighat Express Howrah-Guwahati"
+    },
+    {
+      "case_id": "discover-hill", "train_name": "Padatik Express", "number": "12377",
+      "verdict": "real", "source_url": "https://www.confirmtkt.com/train-schedule/12377",
+      "note": "real (Sealdah-New Alipurduar via NJP)",
+      "minor_errors": "return is 12378, origin Sealdah not Howrah"
+    },
+    {
+      "case_id": "discover-beach-kids", "train_name": "Chennai-Puducherry Express", "number": "16115/16116",
+      "verdict": "real", "source_url": "https://www.ixigo.com/trains/16115",
+      "note": "correct"
+    },
+    {
+      "case_id": "discover-heritage-tight", "train_name": "Jaipur Express", "number": "19702",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/19702",
+      "note": "19702 is Sainik Express Delhi Cantt-Jaipur"
+    },
+    {
+      "case_id": "missing-budget", "train_name": "Nanda Devi Express", "number": "12409/12410",
+      "verdict": "mislabelled", "source_url": "https://www.ixigo.com/trains/12409",
+      "note": "12409/12410 is Raigarh-Nizamuddin Gondwana Express"
+    }
+  ]
+}

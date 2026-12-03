@@ -10,5 +10,9 @@
     "2A": {"base_inr": 350, "per_km_inr": 1.85}
   },
   "flight": {"base_inr": 2600, "per_km_inr": 3.6, "range_spread": 0.4, "min_km": 300, "speed_kmph": 700, "overhead_hours": 0.5},
-  "last_mile": {"min_km": 30, "per_km_per_person_inr": 5, "speed_kmph": 30}
+  "last_mile": {
+    "note": "Road leg from the station/airport to the town. Speeds are estimates: hill_speed_kmph for hill destinations and for slow_road_destinations (mountain or ghat roads though their type is not hill), plains_speed_kmph for the rest. When unsure which a destination is, list it here: slower is safer (a plan with spare time beats a missed train). Under min_km the hub counts as in town: no road leg.",
+    "min_km": 30, "per_km_per_person_inr": 5, "hill_speed_kmph": 30, "plains_speed_kmph": 50,
+    "slow_road_destinations": ["Badrinath", "Kedarnath", "Thekkady", "Kohima", "Majuli", "Sundarbans", "Dandeli", "Kanha"]
+  }
 }

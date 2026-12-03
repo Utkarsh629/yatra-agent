@@ -240,7 +240,7 @@ def test_rules_cover_repeats_access_claims_and_hill_road_time():
     rules = rules_only(TripRequest(origin="Bengaluru", destination="Goa", days=4, group_size=5))
     assert "visit each place once" in rules and "arrival or departure evening is fine" in rules
     assert "never state accessibility facts" in rules and "short walk" in rules
-    assert f"at most {round(load_rates().last_mile.speed_kmph)} km/h" in rules  # one number: our road-leg rate
+    assert f"at most {round(load_rates().last_mile.hill_speed_kmph)} km/h" in rules  # one number: our road-leg rate
 
 
 def test_rules_say_the_journey_is_not_an_activity_and_name_the_hub():

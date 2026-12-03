@@ -4,12 +4,35 @@ Built on stdlib sqlite3 instead of langchain-community's SQLiteCache to avoid tw
 dependencies (langchain-community + SQLAlchemy).
 """
 
+import json
 import sqlite3
 from collections.abc import Sequence
 
 from langchain_core.caches import BaseCache
 from langchain_core.load import dumps, loads
 from langchain_core.outputs import ChatGeneration, Generation
+
+
+# Per-call fields of a reply (token counts, timings, model name): they say how a reply was made, not what the
+# model reads. LangChain also adds usage_metadata.total_cost=0 to a reply replayed from cache; an agent loop then
+# puts that reply into its next prompt, so keeping these fields in the key made every later call in the loop miss.
+PER_CALL_FIELDS = ("usage_metadata", "response_metadata")
+
+
+def cache_key(prompt: str) -> str:
+    """The prompt (LangChain's JSON dump of the messages) without per-call fields."""
+    try:
+        messages = json.loads(prompt)
+    except ValueError:
+        return prompt  # not a message dump (a plain-text prompt): use it as is
+    if not isinstance(messages, list):
+        return prompt
+    for message in messages:
+        kwargs = message.get("kwargs") if isinstance(message, dict) else None
+        if isinstance(kwargs, dict):
+            for name in PER_CALL_FIELDS:
+                kwargs.pop(name, None)
+    return json.dumps(messages, ensure_ascii=False)
 
 
 class SQLiteChatCache(BaseCache):
@@ -23,7 +46,7 @@ class SQLiteChatCache(BaseCache):
     # llm_string identifies the model + its settings, so a model change never hits old entries.
     def lookup(self, prompt: str, llm_string: str) -> list[ChatGeneration] | None:
         row = self.conn.execute(
-            "SELECT messages FROM llm_cache WHERE prompt = ? AND llm = ?", (prompt, llm_string)
+            "SELECT messages FROM llm_cache WHERE prompt = ? AND llm = ?", (cache_key(prompt), llm_string)
         ).fetchone()
         if row is None:
             return None
@@ -35,7 +58,7 @@ class SQLiteChatCache(BaseCache):
         with self.conn:  # commits the insert
             self.conn.execute(
                 "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?)",
-                (prompt, llm_string, dumps(messages)),
+                (cache_key(prompt), llm_string, dumps(messages)),
             )
 
     def clear(self, **kwargs) -> None:

@@ -7,12 +7,12 @@ from typing import Literal
 from pydantic import BaseModel
 
 from yatra.itinerary import (
-    DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, light_day_limit,
+    DEFAULT_PACE, MAX_ACTIVITIES_PER_DAY, Activity, Itinerary, leg_cost, light_day_limit,
     trip_cost,
 )
 from yatra.models import Destination, TripRequest
 from yatra.tools.destinations import DEFAULT_DAYS
-from yatra.tools.transport import TransportOption, clock, day_one_start
+from yatra.tools.transport import TransportOption, clock, day_one_start, last_day_end, last_day_reason
 
 
 class Problem(BaseModel):
@@ -130,13 +130,43 @@ def check_pace(itinerary: Itinerary, request: TripRequest) -> list[Problem]:
 
 
 def check_last_day(itinerary: Itinerary) -> list[Problem]:
+    """The last day ends in time for the road to the hub and the return departure (same time the Planner is told)."""
     if not itinerary.days:
         return []
     last = itinerary.days[-1]
+    cutoff = clock(last_day_end(itinerary.return_trip))
     return [
-        fail("last_day", f"Day {last.day}: '{a.title}' ends at {a.end}; the last day must end by {LAST_DAY_ENDS_BY}.")
-        for a in last.activities if a.end > LAST_DAY_ENDS_BY
+        fail("last_day", (f"Day {last.day}: '{a.title}' ends at {a.end}; the last day must end by {cutoff} "
+                          f"({last_day_reason(itinerary.return_trip)}). End it earlier or move it to another day."))
+        for a in last.activities if a.end > cutoff
     ]
+
+
+# A transfer to or from the hub listed as an activity: it is already in the plan's transport (with its road time).
+MOVE_WORDS = re.compile(r"\b(travel|transfer|drive|depart|departure|leave|head|check[- ]?out|board|arrive|arrival|reach)\b", re.I)
+HUB_WORDS = {"station", "airport", "railhead", "railway"}
+
+
+def check_transfers(itinerary: Itinerary) -> list[Problem]:
+    """Day 1 and the last day: an activity that moves the group to or from the hub (station, airport or the hub's
+    name, e.g. "Check-out and travel to Kalka station") repeats the transport legs and eats the time they need."""
+    if not itinerary.days:
+        return []
+    problems = []
+    edges = [(itinerary.days[0], itinerary.outbound, "arrival")]
+    if len(itinerary.days) > 1:  # a one-day trip's only day is checked once, as the arrival day
+        edges.append((itinerary.days[-1], itinerary.return_trip, "departure"))
+    for day, leg, which in edges:
+        hub_words = HUB_WORDS | ({w.lower() for w in tokens(re.split(r"[(;,]", leg.to_hub)[0])} if leg else set())
+        for a in day.activities:
+            if MOVE_WORDS.search(a.title) and hub_words & {w.lower() for w in tokens(a.title)}:
+                road = f" (about {leg.last_mile.hours:g} h by road)" if leg and leg.last_mile else ""
+                end = f" and end the day's activities by {clock(last_day_end(leg))}" if which == "departure" else ""
+                problems.append(fail("transfer", (
+                    f"Day {day.day}: '{a.title}' is the {which} transfer; it is already in the plan's transport{road}. "
+                    f"Remove it{end}."
+                )))
+    return problems
 
 
 def includes(activity: Activity, label: str) -> bool:
@@ -212,6 +242,10 @@ GENERIC_WORDS = {
     "day", "trip", "visit", "walk", "stroll", "tour", "local", "market", "shopping", "rest", "free",
     "time", "explore", "drive", "return", "arrival", "departure", "check", "the",
     "station", "hotel", "airport", "railhead",  # "Kalka station", "Shimla hotel": the route, not a visit
+    # Describing words that start capitalised runs but name no place ("panoramic Himalayan vista").
+    # Not "old": "Old Goa" is a place.
+    "himalayan", "scenic", "colonial", "historic", "panoramic", "famous", "beautiful", "ancient", "traditional",
+    "british",
 }
 # One tokenizer for place names and titles, so a name always matches its own title. Hyphens split
 # words ("Kalka-Shimla" -> "kalka shimla"); apostrophes stay ("Lover's Point").
@@ -335,6 +369,7 @@ def check_itinerary(
         *check_overlaps(itinerary),
         *check_pace(itinerary, request),
         *check_last_day(itinerary),
+        *check_transfers(itinerary),
         *check_arrival_day(itinerary, request),
         *check_coverage(itinerary, request),
         *check_mobility(itinerary, request),
