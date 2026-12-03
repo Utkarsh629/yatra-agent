@@ -5,11 +5,13 @@ import json
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_google_genai.chat_models import GoogleAPIError
 
 from yatra.api import fake_graph
 from yatra.api.app import add_cors, allowed_origins, app
 from yatra.api.auth import make_token
 from yatra.api.fake_graph import fake_route
+from yatra.events import PROVIDERS_BUSY
 from conftest import GOOGLE_CLIENT_ID  # tests/ is on the import path (pytest adds it; no package)
 
 SECRET = "test-secret"
@@ -226,16 +228,24 @@ def test_daily_limit_counts_agent_runs_only(client):
 
 
 class FailingGraph:
-    """Routes to plan, then the Planner's provider fails: what a turn with every provider down looks like."""
+    """Routes to plan, then the Planner fails with this error."""
+    def __init__(self, error: Exception):
+        self.error = error
+
     def stream(self, *args, **kwargs):
         yield "updates", {"router": {"route": "plan"}}
-        raise RuntimeError("503 UNAVAILABLE from the last provider")
+        raise self.error
 
 
-def test_a_failed_turn_is_not_counted(client):
-    client.app.state.graph = FailingGraph()
+@pytest.mark.parametrize("error, shown", [
+    # Every provider down: the last one's error is a fallback error (here Gemini's real 503 class).
+    (GoogleAPIError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}}), PROVIDERS_BUSY),
+    (RuntimeError("bug at 10.0.0.5"), "Something went wrong on our side. Please try again."),  # no details shown
+])
+def test_a_failed_turn_is_not_counted(client, error, shown):
+    client.app.state.graph = FailingGraph(error)
     events = chat(client, "plan it")
-    assert names(events)[-2:] == ["route", "error"]
+    assert events[-2:] == [("route", "plan"), ("error", shown)]
     assert client.app.state.usage.runs_today(user_id(client, "Ravi")) == 0
 
 

@@ -14,7 +14,9 @@ from yatra.itinerary import (
     DEFAULT_PACE, LAST_DAY_ENDS_BY, MAX_ACTIVITIES_PER_DAY, Itinerary, PlannerDraft, build_itinerary,
     leg_text, light_day_limit,
 )
-from yatra.llm import FIX_SKIPPED, get_models, get_structured, invoke_with_feedback, log_failure
+from yatra.llm import (
+    FIX_SKIPPED, LITE_NOTE, LITE_PROVIDER, get_models, invoke_with_feedback, log_failure, structured,
+)
 from yatra.models import Destination, TripRequest, destinations_by_name
 from yatra.progress import report, report_step
 from yatra.tools.destinations import DEFAULT_DAYS
@@ -236,11 +238,11 @@ def planner(state: TripState) -> dict:
             report({"tool": name, "args": {"origin": request.origin, "destination": destination.name}})
         return [HumanMessage(f"{name} results, searched for you:\n{content}") for name, content, _ in found]
 
-    conversation, draft = run_with_fallback(
+    provider, conversation, draft = run_with_fallback(
         get_models(PLANNER_MODEL),
-        lambda provider, llm: run_agent_to_schema(
+        lambda provider, llm: (provider, *run_agent_to_schema(
             provider, llm, tools, prompt, MAX_TOOL_CALLS, PlannerDraft, FINAL_ASK, one_round, add_missing,
-        ),
+        )),
     )
     if draft is None or not draft.days:
         # Clear the old plan too, so the next message re-plans instead of hitting the no-change guard.
@@ -254,6 +256,8 @@ def planner(state: TripState) -> dict:
     options = list({o.id: o for result in results for o in result.options}.values())
     for result in results:
         assumptions.extend(result.assumptions)
+    if provider == LITE_PROVIDER:
+        assumptions.append(LITE_NOTE)
 
     return {
         "itinerary": build_itinerary(draft, options, destination, request, assumptions),
@@ -296,7 +300,9 @@ def planner_fix(state: TripState) -> dict:
     prompt = [SystemMessage(INTRO + FIX_STEP + rules),
               HumanMessage(json.dumps(work, ensure_ascii=False, separators=(",", ":")))]
     try:
-        draft = invoke_with_feedback(get_structured(PLANNER_MODEL, PlannerDraft), prompt, FINAL_ATTEMPTS)
+        # Whole-run fallback (one call here) rather than per call: it tells us which provider answered.
+        provider, draft = run_with_fallback(get_models(PLANNER_MODEL), lambda provider, llm: (
+            provider, invoke_with_feedback(structured(provider, llm, PlannerDraft), prompt, FINAL_ATTEMPTS)))
     except Exception as error:
         # Rate limit on every provider, or still unusable: keep the plan we have. Using up the
         # attempts sends the Critic straight to finalize, which shows the open problems as warnings.
@@ -306,7 +312,8 @@ def planner_fix(state: TripState) -> dict:
         logger.warning("planner_fix returned an empty plan; finalizing with the current plan")
         return {"attempts": MAX_FIX_ATTEMPTS}
     # Same saved options as the Planner's: an id the search never returned is dropped again.
-    fixed = build_itinerary(draft, options, destination, request, itinerary.assumptions)
+    lite = [LITE_NOTE] if provider == LITE_PROVIDER else []
+    fixed = build_itinerary(draft, options, destination, request, itinerary.assumptions + lite)
     return {"itinerary": fixed, "attempts": attempts}
 
 

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from yatra.agents import run_agent_to_schema, run_with_fallback
 from yatra.graph.state import TripState
-from yatra.llm import get_models
+from yatra.llm import LITE_NOTE, LITE_PROVIDER, get_models
 from yatra.models import TripRequest
 from yatra.progress import report_step
 from yatra.tools.destinations import (
@@ -197,19 +197,19 @@ def discovery(state: TripState) -> dict:
     ]
     search_tool = make_search_tool(request)  # origin and transport fixed in code, not by the LLM
     # Whole-run fallback (see run_with_fallback): a failed provider restarts from the original prompt.
-    conversation, result = run_with_fallback(
+    provider, conversation, result = run_with_fallback(
         get_models(DISCOVERY_MODEL),
-        lambda provider, llm: run_agent_to_schema(
+        lambda provider, llm: (provider, *run_agent_to_schema(
             provider, llm, [search_tool], prompt, MAX_TOOL_CALLS, DiscoveryResult, FINAL_ASK,
             found_places,
-        ),
+        )),
     )
     result = result or DiscoveryResult(picks=[])  # unusable final answer: treat as "nothing fits"
 
     kept, search_assumptions = keep_valid_picks(
         result.picks, search_results(conversation), request.month, facts.get("budget_total_inr")
     )
-    all_assumptions = assumptions + search_assumptions
+    all_assumptions = assumptions + search_assumptions + ([LITE_NOTE] if provider == LITE_PROVIDER else [])
     reply = format_reply(kept, all_assumptions, result.note)
     return {"messages": [AIMessage(reply)], "candidates": with_reasons(kept),
             "pick_info": pick_info(kept, all_assumptions, result.note)}

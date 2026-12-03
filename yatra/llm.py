@@ -29,6 +29,9 @@ CACHE_PATH = ".llm_cache.db"  # gitignored
 
 MODEL_SETTINGS = {"flash": "GEMINI_FLASH_MODEL", "lite": "GEMINI_LITE_MODEL"}
 PROVIDERS = ("gemini", "groq", "groq-first")  # see get_models
+# groq-first's last resort for the agents (Flash calls): Flash-Lite answered while Flash was 503 "high demand".
+LITE_PROVIDER = "gemini-lite"
+LITE_NOTE = "Made with a lighter model because our main AI is busy."  # one wording for picks and plans
 
 # Errors that mean "this provider is unavailable right now": try the next one. Rate limit (429), server
 # error (5xx, e.g. Gemini's 503 UNAVAILABLE "high demand"), connection, timeout. Any other 4xx (bad key,
@@ -55,7 +58,8 @@ def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
     """The models to try, in order, keyed by provider name (dicts keep insertion order).
     Flash for the agents, Flash-Lite for simple single calls. Groq has one model for both kinds.
     LLM_PROVIDER: gemini (default) = Gemini, then Groq; groq-first = Groq, then Gemini (production:
-    Gemini's free tier is ~20 Flash requests a day); groq = Groq only, e.g. integration tests without Gemini quota."""
+    Gemini's free tier is ~20 Flash requests a day), and for flash, Flash-Lite last (LITE_PROVIDER);
+    groq = Groq only, e.g. integration tests without Gemini quota."""
     provider = os.getenv("LLM_PROVIDER", "gemini")
     if provider not in PROVIDERS:
         raise RuntimeError(f"LLM_PROVIDER must be one of {PROVIDERS}, got {provider!r}.")
@@ -81,6 +85,11 @@ def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
         model=require(MODEL_SETTINGS[kind]), max_retries=GEMINI_RETRIES, cache=response_cache,
     )
     if provider == "groq-first":
+        if kind == "flash":  # the agents: a weaker answer beats none (the Critic's code checks still run)
+            lite = ChatGoogleGenerativeAI(
+                model=require(MODEL_SETTINGS["lite"]), max_retries=GEMINI_RETRIES, cache=response_cache,
+            )
+            return {"groq": groq, "gemini": gemini, LITE_PROVIDER: lite}
         return {"groq": groq, "gemini": gemini}
     return {"gemini": gemini, "groq": groq}
 

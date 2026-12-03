@@ -5,7 +5,12 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+from langchain_google_genai.chat_models import GoogleAPIError
+
+from tests.conftest import GROQ_DOWN_ERRORS, FakeLLM
 from yatra.critic import fail, warn
+
+GEMINI_503 = GoogleAPIError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}})
 from yatra.graph import build as build_module
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
 from yatra.graph.nodes import critic as critic_module
@@ -239,6 +244,34 @@ def test_graph_skips_retries_for_an_impossible_budget(fake_llm):
     reply = state["messages"][-1].content
     assert reply.startswith("This trip can't fit your budget.")
     assert "over the budget of ₹5,000" in reply
+
+
+@pytest.mark.parametrize("answering, noted", [("gemini", False), ("gemini-lite", True)])
+def test_agents_on_flash_lite_keep_the_critic_checks_and_say_so(fake_llm, monkeypatch, answering, noted):
+    """groq-first with Groq out of quota, and (for gemini-lite) Flash busy too: the last provider plans."""
+    def down(error):
+        def raise_it(prompt):
+            raise error
+        return FakeLLM(reply=raise_it, structured=raise_it)
+
+    drafts, calls = iter([draft(outbound="made-up"), draft()]), []
+    search = AIMessage("", tool_calls=[{"name": "search_trains", "args": {"origin": "Delhi", "destination": "Shimla"},
+                                        "id": "1", "type": "tool_call"}])
+    answers = FakeLLM(reply=lambda prompt: search, structured=lambda prompt: calls.append(prompt) or next(drafts))
+    models = {"groq": down(GROQ_DOWN_ERRORS[0]), "gemini": answers}
+    if answering == "gemini-lite":
+        models.update({"gemini": down(GEMINI_503), "gemini-lite": answers})
+    monkeypatch.setattr(planner_module, "get_models", lambda kind: models)
+    fake_llm(intake_module, structured=lambda prompt: TRIP)
+    fake_llm(critic_module, structured=lambda prompt: Review(findings=[]))
+
+    state = build_graph(InMemorySaver(serde=CHECKPOINT_SERDE)).invoke(
+        {"messages": [HumanMessage("plan it")]}, {"configurable": {"thread_id": "t"}})
+
+    assert len(calls) == 2  # the Critic's code check caught the made-up train id, and the fix ran on the same chain
+    assert state["itinerary"].outbound.id == THREE_A.id
+    lite_note = "Made with a lighter model because our main AI is busy."  # the same line as on picks (test_gemini_path)
+    assert state["itinerary"].assumptions.count(lite_note) == (1 if noted else 0)  # once, though both calls used Lite
 
 
 def test_unknown_destination_after_a_plan_skips_the_critic(fake_llm):

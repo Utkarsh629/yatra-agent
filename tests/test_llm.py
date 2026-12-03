@@ -42,9 +42,13 @@ def test_gemini_first_then_groq(fake_keys, monkeypatch):
     assert models["gemini"].max_retries == 2
 
 
-def test_llm_provider_groq_first_falls_back_to_gemini(fake_keys, monkeypatch):
+def test_llm_provider_groq_first_falls_back_to_gemini_then_lite_for_agents(fake_keys, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "groq-first")
-    assert list(get_models("flash")) == ["groq", "gemini"]
+    monkeypatch.setenv("GEMINI_LITE_MODEL", "gemini-lite-test")
+    agents = get_models("flash")
+    assert list(agents) == ["groq", "gemini", "gemini-lite"]  # Flash-Lite only as the agents' last resort
+    assert agents["gemini"].model != agents["gemini-lite"].model == "gemini-lite-test"
+    assert list(get_models("lite")) == ["groq", "gemini"]  # lite calls already use Lite on Gemini
 
 
 def test_llm_provider_groq_skips_gemini(fake_keys, monkeypatch):

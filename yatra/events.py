@@ -20,10 +20,12 @@ from langgraph.graph.state import CompiledStateGraph
 
 from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem
 from yatra.itinerary import Itinerary, leg_view
+from yatra.llm import FALLBACK_ERRORS, log_failure
 from yatra.tools.destinations import PickInfo, cost_text, pick_breakdown_text, pick_total_text
-from yatra.llm import log_failure
 
 logger = logging.getLogger(__name__)
+
+PROVIDERS_BUSY = "Our AI providers are busy right now. Please try again in a few minutes."
 
 Event = dict[str, Any]
 
@@ -104,6 +106,11 @@ def turn_events(graph: CompiledStateGraph, config: RunnableConfig, text: str) ->
     chunks = graph.stream({"messages": [HumanMessage(text)]}, config, stream_mode=["updates", "custom"])
     try:
         yield from to_events(chunks)  # the graph runs while we iterate, so its errors surface here
-    except Exception as error:  # boundary: any failure becomes a message, never a crash
-        log_failure(logger, "Chat turn failed", error)
+    except FALLBACK_ERRORS as error:  # every provider unavailable (quota, 503, network): expected, so one line
+        log_failure(logger, "Chat turn failed: no provider available", error)
+        yield event("error", PROVIDERS_BUSY)
+    except Exception:  # boundary: any failure becomes a message, never a crash
+        # Unexpected, so the full traceback at ERROR (log_failure keeps it for DEBUG, which production
+        # never shows). The user gets the generic text only: no error details leave the server.
+        logger.exception("Chat turn failed")
         yield event("error", "Something went wrong on our side. Please try again.")

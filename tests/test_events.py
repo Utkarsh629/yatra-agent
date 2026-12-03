@@ -131,13 +131,17 @@ def test_tool_call_reaches_the_stream_and_is_silent_outside_a_graph():
     assert events[-1] == {"event": "reply", "data": "done"}
 
 
-def test_failed_run_ends_with_an_error_event():
+def test_failed_run_ends_with_an_error_event(caplog):
     def broken(state: Messages) -> dict:
-        raise RuntimeError("database down")
+        raise RuntimeError("database down at 10.0.0.5")
 
     graph = StateGraph(Messages).add_node("intake", broken).add_edge(START, "intake").compile()
+    caplog.set_level("INFO", logger="yatra")  # production level: the traceback must show without DEBUG
     events = list(turn_events(graph, {}, "Goa trip"))
     assert names(events) == ["step", "error"]
+    assert "database down" not in str(events)  # no details leak to the user
+    record = next(r for r in caplog.records if r.getMessage() == "Chat turn failed")
+    assert record.levelname == "ERROR" and record.exc_info[0] is RuntimeError
 
 
 def test_fix_step_names_the_first_problem():
