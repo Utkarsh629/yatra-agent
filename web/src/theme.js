@@ -13,6 +13,17 @@ export function resolveTheme(saved, systemDark) {
 
 export const otherTheme = (theme) => (theme === 'dark' ? 'light' : 'dark')
 
+// The same toggle semantics for every theme button (the Scene's orb and the header's round button).
+export function themeToggleProps(theme, onToggle) {
+  const dark = theme === 'dark'
+  return {
+    type: 'button',
+    onClick: onToggle,
+    'aria-pressed': dark,
+    'aria-label': dark ? 'Switch to light mode' : 'Switch to dark mode',
+  }
+}
+
 // localStorage throws when storage is blocked (some private modes): then the choice lasts only this visit.
 function readSaved() {
   try { return localStorage.getItem(THEME_KEY) } catch { return null }

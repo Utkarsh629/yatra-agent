@@ -23,6 +23,7 @@
   --bubble: #F6E3D6;
   --bubble-line: #E2B8A0;
   --glass-solid: #F4F8F1;
+  --glow: rgba(240, 196, 99, .55);
 
   /* Legacy: only for colours the old components still use. Step 8 removes these. */
   --legacy-danger: #a1271b;
@@ -50,6 +51,7 @@
   --bubble: #2B2117;
   --bubble-line: #6A4A34;
   --glass-solid: #16241C;
+  --glow: rgba(240, 226, 182, .4);
 
   --legacy-danger: #F2A59B;
   --legacy-danger-soft: #3A1A16;
@@ -76,6 +78,7 @@
   --color-bubble: var(--bubble);
   --color-bubble-line: var(--bubble-line);
   --color-glass-solid: var(--glass-solid);
+  --color-glow: var(--glow);
 
   /* Legacy names, pointed at the new palette so un-restyled screens stay readable in both themes. Step 8 removes them. */
   --color-surface: var(--sky);
@@ -145,4 +148,17 @@ h1, h2, h3, .font-heading {
     transition-duration: 0.7s;
     transition-timing-function: ease;
   }
+}
+
+/* Scene: stars come out at night; the orb's shade slides from off the sun (day) to a crescent (night). */
+.star { opacity: 0; }
+[data-theme="dark"] .star { opacity: 1; }
+.orb-shade { transform: translate(58px, -34px); }
+[data-theme="dark"] .orb-shade { transform: translate(13px, -9px); }
+
+/* [data-theme] adds specificity, so these beat the theme-switching rule above (which would drop opacity
+   and transform from the transition list). Each star's delay is an inline style, which still wins. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme] .star { transition: opacity .6s ease; }
+  [data-theme] .orb-shade { transition: transform .7s cubic-bezier(.5, 0, .2, 1), fill .7s ease; }
 }

@@ -1,8 +1,9 @@
-import { Moon, Sun } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import ChatPanel from './components/ChatPanel.jsx'
 import GoogleSignIn from './components/GoogleSignIn.jsx'
+import Header, { ThemeToggle } from './components/Header.jsx'
 import SampleTrip from './components/SampleTrip.jsx'
+import Scene from './components/Scene.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
 import Wordmark from './components/Wordmark.jsx'
@@ -54,22 +55,30 @@ export default function App() {
     setChatKey((k) => k + 1) // a new key = a fresh ChatPanel, seeded from the trip if there is one
   }
 
-  const quietButton =
-    'rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised ' +
-    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+  // Signed-out screens until step 7: the round toggle top-right (on the landing only below sm, where the orb hides).
+  const cornerToggle = (className) => (
+    <ThemeToggle theme={theme} onToggle={toggleTheme} className={`glass fixed top-3 right-3 z-20 ${className}`} />
+  )
 
   if (!session && showSample) {
     return (
-      <main className="mx-auto max-w-2xl px-4 py-8">
-        <div className="mb-6"><Wordmark /></div>
-        <SampleTrip onBack={() => setShowSample(false)} />
-      </main>
+      <>
+        {/* A trip is showing: the orb is decoration and the corner toggle is the control. */}
+        <Scene theme={theme} onToggleTheme={toggleTheme} />
+        {cornerToggle('')}
+        <main className="mx-auto max-w-2xl px-4 py-8">
+          <div className="mb-6"><Wordmark /></div>
+          <SampleTrip onBack={() => setShowSample(false)} />
+        </main>
+      </>
     )
   }
 
   if (!session) {
     return (
       <div className="min-h-dvh">
+        <Scene theme={theme} onToggleTheme={toggleTheme} interactive />
+        {cornerToggle('sm:hidden')}
         <ServerBanner />
         <main className="mx-auto max-w-md px-4 py-12 sm:py-20">
           <Wordmark large />
@@ -96,24 +105,11 @@ export default function App() {
   return (
     <div className="min-h-dvh">
       <ServerBanner />
-      <header className="border-b border-line">
-        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:gap-3">
-          <Wordmark />
-          <p className="mr-auto ml-1 truncate text-sm text-muted">
-            <span className="sr-only">Signed in as </span>{session.name}
-          </p>
-          <button type="button" onClick={() => setTripsOpen(true)} className={quietButton}>My trips</button>
-          <button type="button" onClick={() => newChat()} className={quietButton}>New chat</button>
-          <button type="button" onClick={() => signOut()} className={quietButton}>Log out</button>
-          {/* Interim switch until the Scene's sun/moon button replaces it. */}
-          <button type="button" onClick={toggleTheme} aria-pressed={theme === 'dark'} aria-label="Dark theme"
-            className={quietButton}>
-            {theme === 'dark' ? <Moon aria-hidden="true" className="size-4" /> : <Sun aria-hidden="true" className="size-4" />}
-          </button>
-        </div>
-      </header>
+      <Header name={session.name} theme={theme} onToggleTheme={toggleTheme}
+        onOpenTrips={() => setTripsOpen(true)} onNewChat={() => newChat()} onLogOut={() => signOut()} />
       <main className="mx-auto max-w-6xl px-4 pt-6">
-        <ChatPanel key={chatKey} token={session.token} initialTrip={openedTrip}
+        {/* ChatPanel draws the Scene: it knows whether the chat is still empty (open sky, orb is a button). */}
+        <ChatPanel key={chatKey} token={session.token} initialTrip={openedTrip} theme={theme} onToggleTheme={toggleTheme}
           onUnauthorized={signOut} onOpenTrips={() => setTripsOpen(true)} />
       </main>
       {tripsOpen && (

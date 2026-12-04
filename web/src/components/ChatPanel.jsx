@@ -3,6 +3,7 @@ import { ApiError, endsSession, streamChat } from '../api.js'
 import Composer from './Composer.jsx'
 import ItineraryPanel from './ItineraryPanel.jsx'
 import MessageList from './MessageList.jsx'
+import Scene from './Scene.jsx'
 
 const DROPPED = 'The connection dropped before the answer arrived. Send your message again to continue this chat.'
 
@@ -25,7 +26,7 @@ function seedMessages(trip) {
 // Owns one chat: its messages, its server thread id, the turn in progress, and which plan is shown.
 // Wide screens (lg) show the chat and the plan side by side; narrow ones switch between them.
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
-export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTrips }) {
+export default function ChatPanel({ token, initialTrip, theme, onToggleTheme, onUnauthorized, onOpenTrips }) {
   // useState(() => ...) runs once: an opened trip seeds the chat only when the panel is created.
   const [messages, setMessages] = useState(() => seedMessages(initialTrip))
   const [draft, setDraft] = useState('')
@@ -130,6 +131,8 @@ export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTr
     // Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
     // keeps streaming and the draft survives while the plan is open.
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
+      {/* Open sky until the first message: then the orb is decoration and the header toggle is the control. */}
+      <Scene theme={theme} onToggleTheme={onToggleTheme} interactive={messages.length === 0} />
       <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
         {messages.length === 0 ? (
           <section aria-labelledby="start-heading" className="space-y-3">
