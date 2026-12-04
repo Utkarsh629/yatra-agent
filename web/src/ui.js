@@ -5,4 +5,4 @@ export const btn = `min-h-11 rounded-xl bg-btn px-4 font-medium text-btn-text en
 // A quiet secondary button on glass, 44px.
 export const quietButton = `min-h-11 rounded-xl border border-line px-4 text-sm font-medium text-text hover:bg-glass-solid ${focusRing}`
 // A text field on glass (the dev sign-in).
-export const field = 'min-h-11 w-full rounded-xl border border-line bg-glass-solid px-3 text-base text-text placeholder:text-muted focus:outline-2 focus:outline-accent'
+export const field = 'min-h-11 w-full rounded-xl border border-line bg-glass-solid px-4 text-base text-text placeholder:text-muted focus:outline-2 focus:outline-accent'

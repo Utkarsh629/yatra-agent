@@ -100,7 +100,7 @@ function Screens() {
 
   // Signed-out screens until step 7: the round toggle top-right wherever the orb is hidden.
   const cornerToggle = (className) => (
-    <ThemeToggle theme={theme} onToggle={toggleTheme} className={`glass fixed top-3 right-3 z-20 ${className}`} />
+    <ThemeToggle theme={theme} onToggle={toggleTheme} className={`glass fixed top-4 right-4 z-20 ${className}`} />
   )
 
   // Dev replay: a chat with no session, no health check, no saved trips. Nothing here calls the API.

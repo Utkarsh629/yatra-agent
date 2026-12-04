@@ -122,13 +122,13 @@ export default function GoogleSignIn({ onSignIn, notice }) {
 
   return (
     <div className="space-y-4">
-      {notice && <p role="status" className="tint-soft rounded-xl px-4 py-3 text-sm text-text">{notice}</p>}
+      {notice && <p role="status" className="tint-soft rounded-xl p-4 text-sm text-text">{notice}</p>}
       <p className="text-sm text-muted">Sign in with your Google account. Yatra is invite-only for now.</p>
 
       {/* Google draws its own button (an iframe) into this box. A fixed height, with the loading line inside it,
           so the card doesn't jump when the button arrives. */}
       <div className="relative min-h-[88px]">
-        <div ref={buttonRef} className="flex justify-center pt-5" aria-busy={!config} />
+        <div ref={buttonRef} className="flex justify-center pt-6" aria-busy={!config} />
         {(phase === 'signing-in' || (!config && phase !== 'error')) && (
           <p role="status" className="absolute inset-0 flex items-center justify-center text-sm text-muted">
             {phase === 'signing-in' ? 'Signing you in…' : 'Loading sign-in…'}
@@ -138,11 +138,11 @@ export default function GoogleSignIn({ onSignIn, notice }) {
 
       {/* tabIndex -1: focusable from code (the effect above), not a Tab stop. */}
       {note && (
-        <div ref={statusRef} tabIndex={-1} role="status" className="tint-soft rounded-xl px-4 py-3 outline-none">
+        <div ref={statusRef} tabIndex={-1} role="status" className="tint-soft rounded-xl p-4 outline-none">
           <h3 className="text-lg leading-tight">{note[0]}</h3>
           <p className="mt-1 text-sm">{note[1]}</p>
           {phase === 'not-invited' && (
-            <button type="button" onClick={askForAccess} className={`mt-3 ${btn}`}>Request access</button>
+            <button type="button" onClick={askForAccess} className={`mt-4 ${btn}`}>Request access</button>
           )}
         </div>
       )}

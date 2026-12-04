@@ -45,11 +45,11 @@ export default function SampleTrip({ theme, onToggleTheme, onBack }) {
         </div>
       </header>
       <main className="mx-auto max-w-[912px] space-y-6 px-4 pt-6 pb-16">
-        {status === 'loading' && <p role="status" className="glass rounded-2xl px-4 py-3 text-muted">Loading the sample trip…</p>}
-        {status === 'missing' && <p role="status" className="glass rounded-2xl px-4 py-3 text-muted">The sample trip isn't available yet.</p>}
+        {status === 'loading' && <p role="status" className="glass rounded-2xl p-4 text-muted">Loading the sample trip…</p>}
+        {status === 'missing' && <p role="status" className="glass rounded-2xl p-4 text-muted">The sample trip isn't available yet.</p>}
         {status === 'ready' && (
           <>
-            <div className="glass rounded-2xl px-4 py-3">
+            <div className="glass rounded-2xl p-4">
               <p className="font-medium">This is a sample plan. Sign in to plan your own.</p>
               <p className="mt-1 text-sm text-muted">A real plan Yatra made on {exported}. Prices are estimates.</p>
             </div>

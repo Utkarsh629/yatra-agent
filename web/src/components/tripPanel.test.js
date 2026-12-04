@@ -25,13 +25,13 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const FLIGHT = {
   title: 'Getting there by flight', mode: 'flight',
   lines: [{ kind: 'main', text: 'Flight (estimated), departs in the morning (assumed 08:00), about 1 h to Leh (Kushok Bakula Rimpochee, about 5 km), ₹2,893–6,750 per person (estimated).' }],
-  source_text: 'Estimated from distance', check_url: 'https://www.google.com/travel/flights?q=Flights%20from%20Delhi%20to%20Leh',
+  source_text: 'Estimated fare', check_url: 'https://www.google.com/travel/flights?q=Flights%20from%20Delhi%20to%20Leh',
   departs: '~08:00', arrives: '~09:00',
 }
 const ESTIMATE = {
   title: 'Coming back by train', mode: 'train',
   lines: [{ kind: 'main', text: 'Train (estimated), SL, departs around 19:00 (assumed), about 4.5 h from Haridwar Junction (about 2 km) to Delhi, ₹209 per person (estimated).' }],
-  source_text: 'Estimated from distance', check_url: 'https://www.irctc.co.in/nget/train-search',
+  source_text: 'Estimated fare', check_url: 'https://www.irctc.co.in/nget/train-search',
   departs: '~19:00', arrives: '~23:30',
 }
 const LAST_DAY = 'Last day ends by 15:30: about 80 km (~2.5 h) to Kalka, then 1 h at the station before the return train (assumed to leave around 19:00).'
@@ -48,7 +48,10 @@ test('the full sample trip: pass, both legs with times, every day, notes and ass
   assert.match(words, /Outbound Getting there by train/)
   assert.match(words, /Return Coming back by train/)
   assert.match(words, /Departs ~ about 22:00 → , arrives ~ about 04:00 \(\+1\) , next day/)
-  assert.match(words, /Kalka Mail \(12311\), 3A/)
+  // The train's one-line summary replaces its long sentence; the road lines stay; one fare label per leg.
+  assert.match(words, /Kalka Mail \(12311\) · 3A \(AC 3 tier\) · ₹620 per person Then about 80 km by road/)
+  assert.doesNotMatch(words, /departs overnight|per person \(estimated\)/)
+  assert.match(words, /first about 80 km by road .* to Kalka\. Kalka Mail \(12311\) · 3A \(AC 3 tier\) · ₹620 per person Fare from our route list/)
   assert.equal((html.match(/Check live price/g) || []).length, 2)
   for (const day of SAMPLE.itinerary.days) assert.ok(html.includes(day.title.replace(/&/g, '&amp;')), day.title)
   assert.match(words, /Day 01 Arrival/)
@@ -68,7 +71,7 @@ test('a flight leg: approximate times and the flights link', () => {
 
 test('an estimate leg says so', () => {
   const words = text(render({ ...SAMPLE, legs: [SAMPLE.legs[0], ESTIMATE] }))
-  assert.match(words, /Estimated from distance/)
+  assert.match(words, /Estimated fare/)
   assert.match(words, /Train \(estimated\), SL, .*₹209 per person \(estimated\)/)
 })
 
@@ -121,6 +124,27 @@ test('an old saved trip without the new fields renders without times, bar or not
   assert.doesNotMatch(text(html), /Departs/)
   assert.doesNotMatch(html, /width:/)
   assert.match(text(html), /Return departure time unknown; the last day ends by 16:00\./) // its own assumption stays
+  assert.match(text(html), /Kalka Mail \(12311\), 3A, departs overnight/) // no summary: its full sentence
+})
+
+test('a leg with a summary: the summary replaces the main sentence; road lines stay', () => {
+  const leg = { ...ESTIMATE, summary: 'Train (estimated) · SL · ₹209 per person',
+    lines: [{ kind: 'road', text: 'first about 30 km by road (~1 h, ₹300 per person, estimated) to Haridwar.' }, ...ESTIMATE.lines] }
+  const words = text(render({ ...SAMPLE, legs: [SAMPLE.legs[0], leg] }))
+  assert.match(words, /First about 30 km by road|first about 30 km by road/)
+  assert.match(words, /Train \(estimated\) · SL · ₹209 per person Estimated fare/)
+  assert.doesNotMatch(words, /departs around 19:00 \(assumed\)/)
+})
+
+test('notes, checks and assumptions sit on one glass panel, like the timeline', () => {
+  const html = render(SAMPLE)
+  assert.match(html, /<div class="glass space-y-6 rounded-\[24px\] p-8 text-sm text-muted"><section><h2[^>]*>Notes<\/h2>/)
+  const bare = { ...SAMPLE, problems: [], itinerary: { ...SAMPLE.itinerary, notes: '', assumptions: [] }, last_day_text: null }
+  assert.doesNotMatch(render(bare), /space-y-6 rounded-\[24px\] p-8 text-sm/) // nothing to say: no empty panel
+})
+
+test('every "Check live price" link is a 44px target', () => {
+  for (const link of render(SAMPLE).match(/<a [^>]*>/g)) assert.match(link, /inline-flex min-h-11 items-center/)
 })
 
 test('helpers', () => {

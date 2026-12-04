@@ -121,6 +121,16 @@ test('the vehicle moves one position per stage and reaches the right end when th
   assert.equal(vehicleOf(run([route('clarify')])[0]), null)
 })
 
+test('a turn that ends with a plan: the vehicle that arrives is the trip\'s outbound mode, not the last stage\'s', () => {
+  const checking = [route('plan'), step('Reading your message…'), step('Checking the plan…'), END]
+  const lastStage = vehicleOf(run(checking)[0]).icon
+  assert.notEqual(lastStage, 'flight')
+  assert.deepEqual(vehicleOf(run(checking)[0], 'flight'), { position: 1, icon: 'flight' })
+  assert.deepEqual(vehicleOf(run(checking)[0], 'train'), { position: 1, icon: 'train' })
+  assert.equal(vehicleOf(run(checking)[0], undefined).icon, lastStage) // no priced outbound: unchanged
+  assert.equal(vehicleOf(run(checking.slice(0, 3))[0], 'flight').icon, vehicleOf(run(checking.slice(0, 3))[0]).icon) // still running
+})
+
 test('busy note: fires after 45s without a step, not before; a new step restarts the wait', () => {
   mock.timers.enable({ apis: ['setTimeout'] })
   try {

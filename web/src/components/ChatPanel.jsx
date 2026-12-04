@@ -156,10 +156,11 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   const welcome = messages.length === 0 || leaving
   return (
     <>
-      {/* The orb shows only where the content column clears it (Scene: Welcome 800px, chat 1120px). */}
-      <Scene theme={header.theme} onToggleTheme={header.onToggleTheme}
+      {/* The orb shows only where the content column clears it (Scene: Welcome 800px, chat 1120px). The header
+          always has a theme toggle here, so the orb is mouse-only: one Tab stop and one control for screen readers. */}
+      <Scene theme={header.theme} onToggleTheme={header.onToggleTheme} orbMouseOnly
         orbShowFrom={welcome ? 'min-[1280px]:block' : 'min-[1600px]:block'}>
-        {!welcome && turn && <RailVehicle progress={turn.progress} />}
+        {!welcome && turn && <RailVehicle progress={turn.progress} planMode={turn.plan?.itinerary.outbound?.mode} />}
       </Scene>
       {/* Welcome shows the big wordmark, so the header's small one waits for the first message. */}
       <Header {...header} onOpenTrips={onOpenTrips} showWordmark={!welcome} popIn={arrived} />

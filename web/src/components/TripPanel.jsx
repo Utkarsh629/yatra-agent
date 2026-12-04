@@ -29,7 +29,12 @@ const LINE_ICON = { train: TrainFront, flight: Plane }
 
 function LineIcon({ kind, mode }) {
   const Icon = kind === 'road' ? CarFront : LINE_ICON[mode]
-  return Icon ? <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent-text" /> : <span className="w-4 shrink-0" />
+  // One text line tall, icon centred in it: lines up with the first line of the text beside it at any size.
+  return (
+    <span className="flex h-[1lh] w-4 shrink-0 items-center">
+      {Icon && <Icon aria-hidden="true" className="size-4 text-accent-text" />}
+    </span>
+  )
 }
 
 function UnfixableBanner({ text, problems, headingRef }) {
@@ -39,7 +44,7 @@ function UnfixableBanner({ text, problems, headingRef }) {
       <h2 id="unfixable-heading" ref={headingRef} tabIndex={-1} className="text-[22px] leading-tight text-accent-text outline-none">
         {text.headline}
       </h2>
-      <ul className="mt-2 list-disc space-y-1 pl-5 text-[15px]">
+      <ul className="mt-2 list-disc space-y-1 pl-6 text-[15px]">
         {problems.map((p, i) => <li key={i}>{p.message}</li>)}
       </ul>
       <p className="mt-4 text-[15px]">{text.suggestion}</p>
@@ -71,19 +76,21 @@ function LegColumn({ label, leg }) {
           <span aria-hidden="true"> → </span><span className="sr-only">, arrives </span><Clock value={leg.arrives} />
         </p>
       )}
-      {/* first-letter:uppercase: the first line may start lowercase (it continues "Title:" in the terminal) */}
+      {/* The train or flight: its one-line summary (name · class · fare) when the server sent one, else the full
+          sentence of older trips. Road lines are always shown. first-letter:uppercase: a line may start lowercase
+          (it continues "Title:" in the terminal). */}
       {leg.lines.map((line, i) => (
         <p key={i} className="mt-2 flex gap-2 text-[15px]">
           <LineIcon kind={line.kind} mode={leg.mode} />
-          <span className="first-letter:uppercase">{line.text}</span>
+          <span className="first-letter:uppercase">{line.kind === 'main' && leg.summary ? leg.summary : line.text}</span>
         </p>
       ))}
       {(leg.source_text || url) && (
-        <p className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+        <p className="mt-2 flex flex-wrap items-center gap-x-4 text-sm">
           {leg.source_text && <span className="text-muted">{leg.source_text}</span>}
           {url && (
             <a href={url} target="_blank" rel="noopener noreferrer"
-              className="rounded-sm font-medium text-accent-text underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+              className="inline-flex min-h-11 items-center rounded-sm font-medium text-accent-text underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               Check live price<span aria-hidden="true"> ↗</span><span className="sr-only"> (opens in a new tab)</span>
             </a>
           )}
@@ -164,7 +171,7 @@ function Day({ day, index, count, note }) {
         {day.activities.length === 0 ? (
           <p className="mt-2 text-[15px] text-muted">Nothing planned: a travel or rest day.</p>
         ) : (
-          <ol className="mt-3 space-y-2">
+          <ol className="mt-4 space-y-2">
             {day.activities.map((a, i) => (
               <li key={i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4">
                 <span className="text-sm text-muted tabular-nums">{a.start}–{a.end}</span>
@@ -201,7 +208,7 @@ function TextList({ title, items }) {
   return (
     <section>
       <h2 className="text-xl text-text">{title}</h2>
-      <ul className="mt-2 list-disc space-y-1 pl-5">
+      <ul className="mt-2 list-disc space-y-1 pl-6">
         {items.map((item, i) => <li key={i}>{item}</li>)}
       </ul>
     </section>
@@ -216,17 +223,21 @@ export default function TripPanel({ plan, headingRef }) {
     .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'fail' ? -1 : 1))
   const banner = plan.unfixable && plan.unfixable_text
   const lastDayText = plan.last_day_text ?? null
+  const assumptions = assumptionsWithoutLastDay(itinerary.assumptions, lastDayText)
 
   return (
     <article className="space-y-6 break-words">
       {banner && <UnfixableBanner text={plan.unfixable_text} problems={blocking} headingRef={headingRef} />}
       <BoardingPass plan={plan} headingRef={banner ? undefined : headingRef} />
       <Timeline days={itinerary.days} lastDayText={lastDayText} />
-      <div className="space-y-6 px-2 text-sm text-muted">
-        {itinerary.notes && <TextList title="Notes" items={[itinerary.notes]} />}
-        <TextList title="Please check" items={toCheck.map((p) => p.message)} />
-        <TextList title="Assumptions" items={assumptionsWithoutLastDay(itinerary.assumptions, lastDayText)} />
-      </div>
+      {/* On glass like the timeline, so the hills and the railway line never run through the text. */}
+      {(itinerary.notes || toCheck.length > 0 || assumptions.length > 0) && (
+        <div className="glass space-y-6 rounded-[24px] p-8 text-sm text-muted">
+          {itinerary.notes && <TextList title="Notes" items={[itinerary.notes]} />}
+          <TextList title="Please check" items={toCheck.map((p) => p.message)} />
+          <TextList title="Assumptions" items={assumptions} />
+        </div>
+      )}
     </article>
   )
 }

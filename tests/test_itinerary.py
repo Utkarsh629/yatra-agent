@@ -168,4 +168,10 @@ def test_leg_view_for_the_ui():
     assert [line.kind for line in leg_view("Getting there", option).lines] == ["main", "road"]
     assert back.check_url == "https://example.com"
     assert leg_view("Getting there", option.model_copy(update={"source": "distance_estimate"})).source_text \
-        == "Estimated from distance"
+        == "Estimated fare"
+    assert back.summary == "Test Express · ₹700 per person"  # no times, no "estimated": the label says where it's from
+    classy = option.model_copy(update={"travel_class": "CC", "fare_max_inr": 900})
+    assert leg_view("Getting there", classy).summary == "Test Express · CC (AC chair car) · ₹700–900 per person"
+    assert leg_view("Getting there", None).summary is None
+    weekly = option.model_copy(update={"runs_days": "on Mon, Thu"})
+    assert leg_view("Getting there", weekly).summary == "Test Express · ₹700 per person · runs on Mon, Thu, check your date"

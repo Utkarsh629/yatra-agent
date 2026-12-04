@@ -88,7 +88,7 @@ def test_planner_attaches_real_fare_and_names_unpriced_leg(fake_llm):
     assert result["attempts"] == 0 and result["best_itinerary"] is None  # a fresh critique history
     reply = format_itinerary(itinerary)
     assert "(excludes return transport: no data)" in reply
-    assert "Kalka Mail (12311), 3A, departs overnight" in reply
+    assert "Kalka Mail (12311), 3A (AC 3 tier), departs overnight" in reply
     assert "11:00–13:00 Mall Road walk (easy, suits Dad)" in reply
     assert "Last day ends by 16:00" in reply
 

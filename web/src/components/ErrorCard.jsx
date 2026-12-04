@@ -8,10 +8,10 @@ export default function ErrorCard({ message, onRetry, disabled = false, tail = f
   const { heading, text } = errorView(message)
   const Heading = headingLevel
   return (
-    <section aria-label={heading} className={`glass rounded-2xl px-4 py-3 ${tail ? 'rounded-bl-sm' : ''}`}>
+    <section aria-label={heading} className={`glass rounded-2xl p-4 ${tail ? 'rounded-bl-sm' : ''}`}>
       <Heading className="font-heading text-xl leading-tight text-accent-text">{heading}</Heading>
       <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
-      {onRetry && <button type="button" onClick={onRetry} disabled={disabled} className={`mt-3 ${btn}`}>Try again</button>}
+      {onRetry && <button type="button" onClick={onRetry} disabled={disabled} className={`mt-4 ${btn}`}>Try again</button>}
     </section>
   )
 }

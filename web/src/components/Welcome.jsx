@@ -31,7 +31,7 @@ export default function Welcome({ draft, onDraftChange, onSend, sending, inputRe
         Real trains, honest prices, and every plan checked before you see it.
       </p>
 
-      <div className={`mt-5 text-left ${anim('motion-safe:animate-rise motion-safe:[animation-delay:.5s]', '')}`}>
+      <div className={`mt-6 text-left ${anim('motion-safe:animate-rise motion-safe:[animation-delay:.5s]', '')}`}>
         <div className={anim('', 'motion-safe:animate-slide-away')}>
           <Composer large value={draft} onChange={onDraftChange} onSend={() => onSend(draft)}
             disabled={sending} inputRef={inputRef} />
@@ -50,14 +50,12 @@ export default function Welcome({ draft, onDraftChange, onSend, sending, inputRe
             ))}
           </ul>
           {onOpenTrips && (
-            <p className="mt-3 text-center">
-              <span className="glass inline-block rounded-full px-3 py-1 text-sm text-muted">
-                Or{' '}
-                <button type="button" onClick={onOpenTrips}
-                  className={`rounded-sm font-medium text-accent-text underline underline-offset-2 ${focusRing}`}>
-                  open a saved trip
-                </button>
-              </span>
+            // The whole pill is the button: a 44px target, like the landing's sample-trip pill.
+            <p className="mt-4 text-center">
+              <button type="button" onClick={onOpenTrips}
+                className={`glass inline-flex min-h-11 items-center gap-1 rounded-full px-4 text-sm text-muted ${focusRing}`}>
+                Or<span className="font-medium text-accent-text underline underline-offset-2">open a saved trip</span>
+              </button>
             </p>
           )}
         </div>

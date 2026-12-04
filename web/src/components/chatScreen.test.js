@@ -39,6 +39,18 @@ test('plan: the user bubble, the plan card and the follow-up chips', async () =>
   assert.match(text(html), /Bengaluru: 3-day plan for 4/)
   assert.deepEqual(buttons(html).filter((b) => FOLLOW_UPS.includes(b)), FOLLOW_UPS)
   assert.ok(buttons(html).some((b) => b.startsWith('View plan')))
+  // The plan shown beside the chat (lg): its card drops the button there; below lg it scrolls to the plan.
+  assert.match(html, /<button type="button" class="[^"]* lg:hidden">View plan/)
+  assert.doesNotMatch(html, /Shown on the right/)
+})
+
+test('an older plan card keeps View plan on desktop: it brings its plan back to the panel', async () => {
+  const { turn } = await playScenario(SCENARIOS.plan)
+  const html = renderToStaticMarkup(React.createElement(MessageList, {
+    messages: [turn], streaming: false, shownPlanId: 'another', onPick() {}, onShowPlan() {}, onSend() {}, onRetry() {},
+  }))
+  assert.match(html, /<button type="button" class="[^"]*tint-soft[^"]*">View plan/)
+  assert.doesNotMatch(html, /lg:hidden">View plan/)
 })
 
 test('fix: the progress card lists the fix steps', async () => {

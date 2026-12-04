@@ -6,10 +6,20 @@ from pydantic import ValidationError
 from yatra.critic import check_arrival_day
 from yatra.itinerary import Activity, DayPlan, Itinerary, leg_view, trip_cost
 from yatra.tools.transport import (
-    SEAT_CLASSES, DistanceEstimate, TrainRoute, day_one_start, distance_km, for_model, journey_end, journey_hours,
+    CLASS_NAMES, SEAT_CLASSES, DistanceEstimate, TrainRoute, day_one_start, distance_km, for_model, journey_end, journey_hours,
     last_day_end, last_day_note,
     load_cities, load_flight_routes, load_rates, load_train_routes, resolve_origin, run_search, search_transport,
 )
+
+
+def test_every_train_class_has_a_full_name():
+    """Curated routes (data/train_routes.json) and the distance estimate's classes (rates): the boarding pass shows
+    "3A (AC 3 tier)", never a bare code."""
+    curated = {travel_class for route in load_train_routes() for travel_class in route.fares_inr}
+    estimated = set(load_rates().train)
+    assert curated and estimated
+    assert curated | estimated <= CLASS_NAMES.keys(), (curated | estimated) - CLASS_NAMES.keys()
+    assert all(name.startswith(f"{code} (") for code, name in CLASS_NAMES.items())  # "code (name)", like CC's
 
 
 def dest(name: str):

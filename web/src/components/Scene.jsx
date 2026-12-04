@@ -19,9 +19,11 @@ const RAIL_BOTTOM = `calc(max(100cqw / 1440, 100cqh / 1060) * ${RAIL_FROM_BOTTOM
 // (static class strings, so Tailwind finds them). Below it the orb is hidden and the header/corner toggle is the control.
 
 // The sun/moon. A shade circle in the sky colour slides over the orb: off it by day, a crescent by night (index.css).
-export function OrbButton({ theme, onToggle, clipId, showFrom }) {
+// mouseOnly: the screen has a header toggle, which is then the one Tab stop and screen-reader control; the orb
+// stays visible and clickable, but out of the Tab order and the accessibility tree.
+export function OrbButton({ theme, onToggle, clipId, showFrom, mouseOnly = false }) {
   return (
-    <button {...themeToggleProps(theme, onToggle)}
+    <button {...themeToggleProps(theme, onToggle)} {...(mouseOnly && { tabIndex: -1, 'aria-hidden': true })}
       className={`group fixed top-24 right-24 z-20 hidden size-22 rounded-full ${showFrom} focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent`}>
       <svg aria-hidden="true" viewBox="0 0 88 88"
         className="size-22 transition-[scale,filter] duration-300 group-hover:scale-[1.07] group-hover:drop-shadow-[0_0_18px_var(--glow)] group-focus-visible:scale-[1.07] group-focus-visible:drop-shadow-[0_0_18px_var(--glow)] motion-reduce:transition-none">
@@ -33,7 +35,7 @@ export function OrbButton({ theme, onToggle, clipId, showFrom }) {
       </svg>
       {/* aria-hidden: the button's aria-label already says this. Fixed width (w-32): Welcome's spacing relies on it. */}
       <span aria-hidden="true"
-        className="glass pointer-events-none absolute top-full left-1/2 mt-1 w-32 -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-center text-xs font-medium text-text opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+        className="glass pointer-events-none absolute top-full left-1/2 mt-2 w-32 -translate-x-1/2 rounded-lg px-2 py-2 text-center text-xs font-medium text-text opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
         {theme === 'dark' ? 'Switch to day' : 'Switch to night'}
       </span>
     </button>
@@ -42,8 +44,8 @@ export function OrbButton({ theme, onToggle, clipId, showFrom }) {
 
 // children: placed on the railway line (step 4's vehicles). The layer is 0 high with its bottom on the
 // rails, so a child with `absolute bottom-0` stands on the track.
-// orbShowFrom: the breakpoint class from which the orb shows (see above).
-export default function Scene({ theme, onToggleTheme, orbShowFrom, children }) {
+// orbShowFrom: the breakpoint class from which the orb shows (see above). orbMouseOnly: see OrbButton.
+export default function Scene({ theme, onToggleTheme, orbShowFrom, orbMouseOnly = false, children }) {
   const clipId = useId() // unique per scene, so two scenes' clip paths never clash
   return (
     <>
@@ -61,7 +63,7 @@ export default function Scene({ theme, onToggleTheme, orbShowFrom, children }) {
         </svg>
         <div data-railway className="absolute inset-x-0 h-0" style={{ bottom: RAIL_BOTTOM }}>{children}</div>
       </div>
-      <OrbButton theme={theme} onToggle={onToggleTheme} clipId={clipId} showFrom={orbShowFrom} />
+      <OrbButton theme={theme} onToggle={onToggleTheme} clipId={clipId} showFrom={orbShowFrom} mouseOnly={orbMouseOnly} />
     </>
   )
 }

@@ -10,7 +10,7 @@ import PlanningProgress from './PlanningProgress.jsx'
 // on its own would fail contrast.
 
 const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-const assistantCard = 'glass rounded-2xl rounded-bl-sm px-4 py-3' // tail corner bottom-left
+const assistantCard = 'glass rounded-2xl rounded-bl-sm p-4' // tail corner bottom-left
 
 // A turn that produced a plan shows this short card instead of the long plan text: the full plan
 // lives in the plan panel. Each card keeps its own plan, so older plans can be reopened.
@@ -23,12 +23,12 @@ function PlanCard({ plan, shown, onShow }) {
       </p>
       {plan.unfixable && plan.unfixable_text && <p className="mt-1 text-sm">{plan.unfixable_text.headline}</p>}
       <p className="mt-1 text-sm text-muted first-letter:uppercase">{plan.cost_text}</p>
+      {/* From lg the panel sits beside the chat: the card it is showing needs no button. Older cards keep theirs,
+          to bring their plan back. Below lg it always scrolls to the plan. */}
       <button type="button" onClick={onShow}
-        className={`mt-2 inline-flex min-h-11 items-center gap-1 rounded-xl tint-soft px-4 text-sm font-medium text-accent-text hover:tint-strong ${focusRing}`}>
+        className={`mt-2 inline-flex min-h-11 items-center gap-1 rounded-xl tint-soft px-4 text-sm font-medium text-accent-text hover:tint-strong ${focusRing} ${shown ? 'lg:hidden' : ''}`}>
         View plan<span aria-hidden="true">→</span>
       </button>
-      {/* On wide screens the panel is already visible; say which card it is showing. */}
-      {shown && <span className="ml-2 hidden text-xs text-muted lg:inline">Shown on the right</span>}
     </div>
   )
 }
@@ -41,7 +41,7 @@ export function ClarifyCard({ text }) {
       <h2 className="text-xl leading-tight">A few quick questions</h2>
       {intro.map((line, i) => <p key={i} className="mt-1 text-sm text-muted">{line}</p>)}
       {questions.length > 0 && (
-        <ul className="mt-2 list-disc space-y-1 pl-5">
+        <ul className="mt-2 list-disc space-y-1 pl-6">
           {questions.map((q, i) => <li key={i}>{q}</li>)}
         </ul>
       )}
@@ -111,7 +111,7 @@ export default function MessageList({ messages, streaming, shownPlanId, onPick, 
         ) : (
           <div key={m.id} className="space-y-2">
             <span className="sr-only">Yatra: </span>
-            <PlanningProgress progress={m.progress} steps={m.steps} pending={m.pending} />
+            <PlanningProgress progress={m.progress} steps={m.steps} pending={m.pending} planned={Boolean(m.plan)} />
             <AssistantContent m={m} latest={m.id === latestId} streaming={streaming} shownPlanId={shownPlanId}
               onPick={onPick} onShowPlan={onShowPlan} onSend={onSend} onRetry={onRetry} />
           </div>

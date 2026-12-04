@@ -2,6 +2,8 @@
 
 /* `dark:` follows the data-theme attribute on <html> (set by index.html's inline script and useTheme), not the OS. */
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+/* The OS "reduce transparency" setting: see-through layers become solid (glass already does this itself). */
+@custom-variant reduce-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* The palette: "Monsoon Green" (light) and "Forest Night" (dark). Components use the Tailwind names
    below (bg-sky, text-muted, border-line...), never raw hex, so a theme changes in one place. */
@@ -24,13 +26,6 @@
   --bubble-line: #E2B8A0;
   --glass-solid: #F4F8F1;
   --glow: rgba(240, 196, 99, .55);
-
-  /* Legacy: only for colours the old components still use. Step 8 removes these. */
-  --legacy-danger: #a1271b;
-  --legacy-danger-soft: #fbeae7;
-  --legacy-notice: #fdf3dc;
-  --legacy-marigold-soft: #fcebc6;
-  --legacy-marigold-ink: #7f4706;
 }
 
 [data-theme="dark"] {
@@ -52,12 +47,6 @@
   --bubble-line: #6A4A34;
   --glass-solid: #16241C;
   --glow: rgba(240, 226, 182, .4);
-
-  --legacy-danger: #F2A59B;
-  --legacy-danger-soft: #3A1A16;
-  --legacy-notice: #2B2117;
-  --legacy-marigold-soft: #3A2C12;
-  --legacy-marigold-ink: #F0C463;
 }
 
 /* inline: utilities emit var(--sky) itself, so they follow the theme switch at runtime. */
@@ -79,23 +68,9 @@
   --color-bubble-line: var(--bubble-line);
   --color-glass-solid: var(--glass-solid);
   --color-glow: var(--glow);
-
-  /* Legacy names, pointed at the new palette so un-restyled screens stay readable in both themes. Step 8 removes them. */
-  --color-surface: var(--sky);
-  --color-raised: var(--glass-solid);
-  --color-ink: var(--text);
-  --color-accent-strong: var(--accent-text);
-  --color-danger: var(--legacy-danger);
-  --color-danger-soft: var(--legacy-danger-soft);
-  --color-notice: var(--legacy-notice);
-  --color-marigold-soft: var(--legacy-marigold-soft);
-  --color-marigold-ink: var(--legacy-marigold-ink);
 }
 
 @theme {
-  --color-marigold: #e8a21a; /* legacy, decoration only */
-  --color-marigold-strong: #a8650a; /* legacy */
-
   /* Self-hosted via @fontsource (imported in main.jsx). Rozha One has one weight: 400. */
   --font-heading: "Rozha One", ui-serif, Georgia, serif;
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -234,7 +209,7 @@
 }
 
 body {
-  @apply bg-surface text-ink antialiased;
+  @apply bg-sky text-text antialiased;
 }
 
 /* Headings use the display font everywhere. Rozha One has no bold: never let the browser fake one. */

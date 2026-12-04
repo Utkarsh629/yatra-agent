@@ -66,13 +66,13 @@ export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewC
   return (
     // glass draws all four borders and is generated after border-x-0, so ! keeps only the bottom one.
     <header className="glass sticky top-0 z-10 border-x-0! border-t-0!">
-      <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3">
+      <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-4">
         {/* Visible "याtra"; screen readers get the plain name once. */}
         <h1 className={`font-heading text-[30px] leading-none ${!showWordmark ? 'invisible' : popIn ? 'motion-safe:animate-pop' : ''}`}>
           <span aria-hidden="true"><span lang="hi" className="text-accent-text">या</span>tra</span>
           <span className="sr-only">Yatra</span>
         </h1>
-        <p className="mr-auto ml-1 min-w-0 truncate text-sm text-muted">
+        <p className="mr-auto ml-2 min-w-0 truncate text-sm text-muted">
           <span className="hidden sm:inline"><span className="sr-only">Signed in as </span>{name}</span>
         </p>
         <ThemeToggle theme={theme} onToggle={onToggleTheme} />
@@ -87,12 +87,12 @@ export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewC
             Menu
           </button>
           <div id={menuId} hidden={!open} className="glass absolute top-full right-0 mt-2 w-60 rounded-2xl p-2">
-            <p className="truncate px-3 py-2 text-sm text-muted">Signed in as {name}</p>
+            <p className="truncate px-4 py-2 text-sm text-muted">Signed in as {name}</p>
             <ul>
               {actions.map(([label, action]) => (
                 <li key={label}>
                   <button type="button" onClick={() => { close(); action() }}
-                    className={`min-h-11 w-full rounded-xl px-3 text-left font-medium text-text hover:bg-glass-solid ${focusRing}`}>
+                    className={`min-h-11 w-full rounded-xl px-4 text-left font-medium text-text hover:bg-glass-solid ${focusRing}`}>
                     {label}
                   </button>
                 </li>

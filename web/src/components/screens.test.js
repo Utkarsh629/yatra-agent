@@ -1,5 +1,6 @@
 // Step 7: the header's phone menu, the My trips dialog's focus and rows, and the signed-out landing.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { after, before, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -7,12 +8,13 @@ import { menuKey, restoreFocus, trapTab } from '../focus.js'
 import { tripDetails } from '../tripText.js'
 import { startVite } from './ssrHelper.js'
 
-let vite, Header, Landing, ErrorCard
+let vite, Header, Landing, ErrorCard, Scene
 before(async () => {
   vite = await startVite()
   ;({ default: Header } = await vite.ssrLoadModule('/src/components/Header.jsx'))
   ;({ default: Landing } = await vite.ssrLoadModule('/src/components/Landing.jsx'))
   ;({ default: ErrorCard } = await vite.ssrLoadModule('/src/components/ErrorCard.jsx'))
+  ;({ default: Scene } = await vite.ssrLoadModule('/src/components/Scene.jsx'))
 })
 after(() => vite?.close())
 
@@ -89,4 +91,17 @@ test('sign-in errors use the chat error card wording (errorView), with Try again
   assert.match(waking, />Try again<\/button>/)
   assert.match(render({ text: 'Request failed (500)', status: 500 }), /Something went wrong/)
   assert.match(render({ text: 'Google sign-in failed.' }), /Google sign-in failed\./)
+})
+
+test('the orb: a Tab stop where it is the only toggle; mouse-only where the header has one', () => {
+  const orb = (props) => renderToStaticMarkup(React.createElement(Scene, { theme: 'light', onToggleTheme() {}, orbShowFrom: 'min-[900px]:block', ...props }))
+    .match(/<button[^>]*>/)[0]
+  assert.doesNotMatch(orb({}), /tabindex|aria-hidden/) // the landing: the orb is the control
+  assert.match(orb({ orbMouseOnly: true }), /tabindex="-1"/) // the chat: the header toggle is
+  assert.match(orb({ orbMouseOnly: true }), /aria-hidden="true"/)
+})
+
+test('no legacy colour tokens are left in the token file', () => {
+  const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+  assert.doesNotMatch(css, /legacy|marigold|--color-(surface|raised|ink|danger|notice|accent-strong)\b|bg-surface|text-ink/)
 })

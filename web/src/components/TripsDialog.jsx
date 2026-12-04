@@ -79,7 +79,7 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
     body = (
       <ul className="divide-y divide-line">
         {trips.map((trip) => (
-          <li key={trip.id} className="flex items-center justify-between gap-4 py-3">
+          <li key={trip.id} className="flex items-center justify-between gap-4 py-4">
             <div className="min-w-0">
               <p className="truncate font-heading text-lg leading-tight">{trip.destination}</p>
               <p className="text-sm text-muted">{tripDetails(trip)}</p>
@@ -100,7 +100,7 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
     // glass: blurred where supported, solid otherwise (and under reduced transparency).
     <dialog ref={dialogRef} onClose={onClose} aria-labelledby="trips-heading"
       onKeyDown={(event) => trapTab(event, [...dialogRef.current.querySelectorAll('button:not([disabled])')], document.activeElement)}
-      className="glass m-auto w-[calc(100%-2rem)] max-w-md rounded-[24px] p-0 text-text backdrop:bg-sky/70 backdrop:backdrop-blur-sm">
+      className="glass m-auto w-[calc(100%-2rem)] max-w-md rounded-[24px] p-0 text-text backdrop:bg-sky/70 backdrop:backdrop-blur-sm reduce-transparency:backdrop:bg-sky">
       <div className="flex items-center justify-between gap-4 px-6 pt-6 pb-2">
         <h2 id="trips-heading" className="text-[26px] leading-tight">My trips</h2>
         {/* close() fires the dialog's close event, which calls onClose: one path for ✕ and Esc */}

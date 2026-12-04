@@ -22,12 +22,12 @@ export default function PickCards({ picks, disabled, onPick }) {
                 <span className="block font-heading text-[28px] leading-tight">{c.name}</span>
                 <span className="block text-sm text-muted">{c.state}</span>
               </span>
-              <span className="mt-1 shrink-0 rounded-full tint-soft px-2.5 py-0.5 text-xs font-medium text-accent-text capitalize">
+              <span className="mt-1 shrink-0 rounded-full tint-soft px-2 text-xs leading-5 font-medium text-accent-text capitalize">
                 {c.type}
               </span>
             </span>
             {/* Total first and larger, its breakdown small below. The * points at the footnote. */}
-            <span className="mt-3 font-heading text-2xl leading-tight tabular-nums">{c.total_text}*</span>
+            <span className="mt-4 font-heading text-2xl leading-tight tabular-nums">{c.total_text}*</span>
             {c.breakdown_text && <span className="mt-1 text-[13px] text-muted">{c.breakdown_text}</span>}
             {c.reason && <span className="mt-2 text-sm">{c.reason}</span>}
             {/* mt-auto: the buttons line up at the bottom of a row of cards; pt-4 keeps the gap above */}

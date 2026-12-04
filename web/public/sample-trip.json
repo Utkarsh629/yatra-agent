@@ -221,7 +221,7 @@
         "lines": [
           {
             "kind": "main",
-            "text": "Kalka Mail (12311), 3A, departs overnight, about 6 h to Kalka, ₹620 per person (estimated)."
+            "text": "Kalka Mail (12311), 3A (AC 3 tier), departs overnight, about 6 h to Kalka, ₹620 per person (estimated)."
           },
           {
             "kind": "road",
@@ -231,7 +231,8 @@
         "source_text": "Fare from our route list",
         "check_url": "https://www.irctc.co.in/nget/train-search",
         "departs": "~22:00",
-        "arrives": "~04:00 (+1)"
+        "arrives": "~04:00 (+1)",
+        "summary": "Kalka Mail (12311) · 3A (AC 3 tier) · ₹620 per person"
       },
       {
         "title": "Coming back by train",
@@ -243,13 +244,14 @@
           },
           {
             "kind": "main",
-            "text": "Then Kalka Mail (12311), 3A, departs around 19:00 (assumed), about 6 h from Kalka to Delhi, ₹620 per person (estimated)."
+            "text": "Then Kalka Mail (12311), 3A (AC 3 tier), departs around 19:00 (assumed), about 6 h from Kalka to Delhi, ₹620 per person (estimated)."
           }
         ],
         "source_text": "Fare from our route list",
         "check_url": "https://www.irctc.co.in/nget/train-search",
         "departs": "~19:00",
-        "arrives": "~01:00 (+1)"
+        "arrives": "~01:00 (+1)",
+        "summary": "Kalka Mail (12311) · 3A (AC 3 tier) · ₹620 per person"
       }
     ],
     "budget_total_inr": null,

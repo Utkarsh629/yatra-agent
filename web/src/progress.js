@@ -99,11 +99,14 @@ export function rowsOf(progress) {
 }
 
 // Where the railway vehicle stands: 0 (left) .. 1 (right end, the turn is done), and which icon it shows.
-export function vehicleOf(progress) {
+// planMode: the finished plan's outbound mode ('train' | 'flight'); the vehicle that arrives is the trip's own,
+// not the last stage's. Without one (no plan, or an unpriced outbound) it stays the last stage's.
+export function vehicleOf(progress, planMode = null) {
   const rows = rowsOf(progress)
   if (!rows) return null
   const at = Math.max(0, rows.findIndex((r) => r.key === (progress.current ?? 'reading')))
-  return { position: progress.status === 'done' ? 1 : at / rows.length, icon: rows[at].icon }
+  const done = progress.status === 'done'
+  return { position: done ? 1 : at / rows.length, icon: done && planMode ? planMode : rows[at].icon }
 }
 
 // Calls onStall after ms with no new step. Returns stop; a new step is stop() + a fresh watchStall().

@@ -63,11 +63,11 @@ export default function Splash({ phase, full, reduced, onRetry }) {
 
       {phase === 'down' ? (
         <div className="absolute inset-x-4 top-1/2 mx-auto max-w-md -translate-y-1/2">
-          <section aria-label="The server isn't responding" className="glass rounded-2xl rounded-bl-sm px-4 py-3">
+          <section aria-label="The server isn't responding" className="glass rounded-2xl rounded-bl-sm p-4">
             <h2 className="text-xl leading-tight text-accent-text">The server isn't responding</h2>
             <p className="mt-1">It may still be starting up. Try again in a moment.</p>
             <button type="button" onClick={onRetry}
-              className={`mt-3 min-h-11 rounded-xl bg-btn px-4 font-medium text-btn-text hover:opacity-90 ${focusRing}`}>
+              className={`mt-4 min-h-11 rounded-xl bg-btn px-4 font-medium text-btn-text hover:opacity-90 ${focusRing}`}>
               Try again
             </button>
           </section>

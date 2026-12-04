@@ -39,7 +39,8 @@ test('each chip sends its own text', () => {
 })
 
 test('chips are disabled while a turn is sending', () => {
-  const chips = findAll(welcome({ sending: true }), (el) => el.type === 'button' && el.props.className?.includes('glass'))
+  // The example chips: glass buttons with a disabled prop (the "open a saved trip" pill has none).
+  const chips = findAll(welcome({ sending: true }), (el) => el.type === 'button' && el.props.className?.includes('glass') && 'disabled' in el.props)
   assert.equal(chips.length, 3)
   assert.ok(chips.every((chip) => chip.props.disabled))
 })

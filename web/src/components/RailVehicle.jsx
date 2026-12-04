@@ -6,10 +6,11 @@ import { VehicleIcon } from './icons.jsx'
 
 // The vehicle's centre travels between 48px from each edge of the viewport.
 const leftAt = (position) => `calc(48px + ${position} * (100% - 96px))`
-const station = 'glass absolute top-2 max-w-[40%] truncate rounded-full px-2 py-0.5 text-xs text-text'
+const station = 'glass absolute top-2 max-w-[40%] truncate rounded-full px-2 text-xs leading-5 text-text'
 
-export default function RailVehicle({ progress }) {
-  const vehicle = vehicleOf(progress)
+// planMode: the turn's plan's outbound mode, once it has one.
+export default function RailVehicle({ progress, planMode }) {
+  const vehicle = vehicleOf(progress, planMode)
   if (!vehicle) return null
   return (
     <>

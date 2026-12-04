@@ -124,7 +124,7 @@ class Itinerary(BaseModel):
 # ---- Text for the user: built here, so money and leg wording live in Python only (the terminal
 # chat and the web UI show the same sentences) ----
 
-SOURCE_TEXT = {"curated": "Fare from our route list", "distance_estimate": "Estimated from distance"}
+SOURCE_TEXT = {"curated": "Fare from our route list", "distance_estimate": "Estimated fare"}
 
 
 def fare_text(option: TransportOption) -> str:
@@ -150,6 +150,10 @@ class LegView(BaseModel):
     # so trips saved before them still load (the UI hides the times).
     departs: str | None = None
     arrives: str | None = None
+    # The boarding pass's one line for the train or flight: "Brindavan Express (12639) · CC (AC chair car) · ₹550 per
+    # person", plus how often it runs. No times (the big times show them) and no "estimated" (source_text says where
+    # the fare comes from). None on trips saved before it: the UI shows `lines`.
+    summary: str | None = None
 
 
 def leg_times(option: TransportOption, back: bool = False) -> tuple[str, str]:
@@ -171,7 +175,8 @@ def leg_view(label: str, option: TransportOption | None, back: bool = False) -> 
     if option is None:
         return LegView(title=label, mode=None, lines=[LegLine(kind="main", text="not priced (no data).")],
                        source_text=None, check_url=None)
-    travel_class = f", {CLASS_NAMES.get(option.travel_class, option.travel_class)}" if option.travel_class else ""
+    class_name = CLASS_NAMES.get(option.travel_class, option.travel_class) if option.travel_class else None
+    travel_class = f", {class_name}" if class_name else ""
     # The way back departs when last_day_end assumes it does, never at the outbound's time.
     departs = f", departs {return_departure_text(option) if back else departure_text(option)}"
     if runs := runs_text(option):
@@ -194,7 +199,8 @@ def leg_view(label: str, option: TransportOption | None, back: bool = False) -> 
     url = flights_url(option.to_hub, option.from_city) if back and option.mode == "flight" else option.check_live_url
     departs, arrives = leg_times(option, back)
     return LegView(title=f"{label} by {mode_label(option.mode, road.km if road else None)}", mode=option.mode, lines=lines,
-                   source_text=SOURCE_TEXT[option.source], check_url=url, departs=departs, arrives=arrives)
+                   source_text=SOURCE_TEXT[option.source], check_url=url, departs=departs, arrives=arrives,
+                   summary=" · ".join(filter(None, [option.name, class_name, f"{fare_text(option)} per person", runs_text(option)])))
 
 
 def leg_text(label: str, option: TransportOption | None, back: bool = False) -> list[str]:

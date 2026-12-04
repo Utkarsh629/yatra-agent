@@ -27,7 +27,11 @@ Slot = Literal["morning", "evening", "overnight"]
 # Sleeper berths (SL, 3A, 2A) and day-train seats (2S, CC, EC). The distance estimate prices berths only.
 TrainClass = Literal["SL", "3A", "2A", "2S", "CC", "EC"]
 SEAT_CLASSES = {"2S", "CC", "EC"}
-CLASS_NAMES = {"2S": "2S (second sitting)", "CC": "CC (AC chair car)", "EC": "EC (executive chair car)"}
+# Every common Indian Railways class, shown as "code (name)". A test checks each class in train_routes.json has one.
+CLASS_NAMES = {
+    "1A": "1A (AC first class)", "2A": "2A (AC 2 tier)", "3A": "3A (AC 3 tier)", "3E": "3E (AC 3 economy)",
+    "SL": "SL (sleeper)", "EC": "EC (executive chair car)", "CC": "CC (AC chair car)", "2S": "2S (second sitting)",
+}
 Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]  # "06:00"
 
 

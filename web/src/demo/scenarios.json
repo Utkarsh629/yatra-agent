@@ -167,7 +167,8 @@
        "source_text": "Fare from our route list",
        "check_url": "https://www.irctc.co.in/nget/train-search",
        "departs": "07:40",
-       "arrives": "14:00"
+       "arrives": "14:00",
+       "summary": "Brindavan Express (12639) · CC (AC chair car) · ₹550 per person"
       },
       {
        "title": "Coming back by train",
@@ -181,7 +182,8 @@
        "source_text": "Fare from our route list",
        "check_url": "https://www.irctc.co.in/nget/train-search",
        "departs": "15:15",
-       "arrives": "21:15"
+       "arrives": "21:15",
+       "summary": "Brindavan Express (12640) · CC (AC chair car) · ₹550 per person"
       }
      ],
      "budget_total_inr": 50000,
@@ -367,7 +369,8 @@
        "source_text": "Fare from our route list",
        "check_url": "https://www.irctc.co.in/nget/train-search",
        "departs": "07:40",
-       "arrives": "14:00"
+       "arrives": "14:00",
+       "summary": "Brindavan Express (12639) · CC (AC chair car) · ₹550 per person"
       },
       {
        "title": "Coming back by train",
@@ -381,7 +384,8 @@
        "source_text": "Fare from our route list",
        "check_url": "https://www.irctc.co.in/nget/train-search",
        "departs": "15:15",
-       "arrives": "21:15"
+       "arrives": "21:15",
+       "summary": "Brindavan Express (12640) · CC (AC chair car) · ₹550 per person"
       }
      ],
      "budget_total_inr": 50000,
