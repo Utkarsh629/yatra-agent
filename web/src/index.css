@@ -1,30 +1,101 @@
 @import "tailwindcss";
 
-/* The app's colours. Components use these names (bg-surface, text-ink, bg-accent...), never raw hex,
-   so the palette changes in one place. Measured contrast (WCAG):
-   on surface: ink 16:1, muted 5.6:1, accent 7.4:1, marigold-ink 7.1:1;
-   on marigold-soft: ink 14.9:1, marigold-ink 6.4:1, muted 5.0:1.
-   Marigold itself (2.1:1) is decoration only (dots, rules); where a marigold mark shows state it
-   gets a marigold-strong edge (4.4:1, above the 3:1 needed for non-text marks). */
-@theme {
-  --color-surface: #fbf9f5;
-  --color-raised: #ffffff;
-  --color-line: #e3ded4;
-  --color-ink: #1c1917;
-  --color-muted: #6b6359;
-  --color-accent: #0f5c5a;
-  --color-accent-strong: #0b4746;
-  --color-danger: #a1271b;
-  --color-danger-soft: #fbeae7;
-  --color-notice: #fdf3dc;
-  /* The warm second accent: marigold, for highlights (current step, pick badges, cost per person). */
-  --color-marigold: #e8a21a;
-  --color-marigold-strong: #a8650a;
-  --color-marigold-soft: #fcebc6;
-  --color-marigold-ink: #7f4706;
+/* `dark:` follows the data-theme attribute on <html> (set by index.html's inline script and useTheme), not the OS. */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
-  /* Wordmark and headings only; body text keeps the system font. Self-hosted via @fontsource. */
-  --font-display: "Fraunces Variable", ui-serif, Georgia, serif;
+/* The palette: "Monsoon Green" (light) and "Forest Night" (dark). Components use the Tailwind names
+   below (bg-sky, text-muted, border-line...), never raw hex, so a theme changes in one place. */
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --sky: #E2EBDD;
+  --hill-back: #B3CBA9;
+  --hill-front: #86A97E;
+  --orb: #F0C463;
+  --accent: #B4471A;
+  --accent-text: #9A3A12;
+  --text: #152419;
+  --muted: #44564A;
+  --glass: rgba(255, 255, 255, .62);
+  --line: rgba(21, 36, 25, .14);
+  --track: #9FB59A;
+  --btn: #152419;
+  --btn-text: #FFFFFF;
+  --bubble: #F6E3D6;
+  --bubble-line: #E2B8A0;
+  --glass-solid: #F4F8F1;
+
+  /* Legacy: only for colours the old components still use. Step 8 removes these. */
+  --legacy-danger: #a1271b;
+  --legacy-danger-soft: #fbeae7;
+  --legacy-notice: #fdf3dc;
+  --legacy-marigold-soft: #fcebc6;
+  --legacy-marigold-ink: #7f4706;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sky: #0F1B15;
+  --hill-back: #17291F;
+  --hill-front: #1E3527;
+  --orb: #F0E2B6;
+  --accent: #E8915F;
+  --accent-text: #F0A275;
+  --text: #E6EFE6;
+  --muted: #A9BCAD;
+  --glass: rgba(255, 255, 255, .08);
+  --line: rgba(255, 255, 255, .16);
+  --track: #3D5A46;
+  --btn: #E6EFE6;
+  --btn-text: #0F1B15;
+  --bubble: #2B2117;
+  --bubble-line: #6A4A34;
+  --glass-solid: #16241C;
+
+  --legacy-danger: #F2A59B;
+  --legacy-danger-soft: #3A1A16;
+  --legacy-notice: #2B2117;
+  --legacy-marigold-soft: #3A2C12;
+  --legacy-marigold-ink: #F0C463;
+}
+
+/* inline: utilities emit var(--sky) itself, so they follow the theme switch at runtime. */
+@theme inline {
+  --color-sky: var(--sky);
+  --color-hill-back: var(--hill-back);
+  --color-hill-front: var(--hill-front);
+  --color-orb: var(--orb);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-glass: var(--glass);
+  --color-line: var(--line);
+  --color-track: var(--track);
+  --color-btn: var(--btn);
+  --color-btn-text: var(--btn-text);
+  --color-bubble: var(--bubble);
+  --color-bubble-line: var(--bubble-line);
+  --color-glass-solid: var(--glass-solid);
+
+  /* Legacy names, pointed at the new palette so un-restyled screens stay readable in both themes. Step 8 removes them. */
+  --color-surface: var(--sky);
+  --color-raised: var(--glass-solid);
+  --color-ink: var(--text);
+  --color-accent-strong: var(--accent-text);
+  --color-danger: var(--legacy-danger);
+  --color-danger-soft: var(--legacy-danger-soft);
+  --color-notice: var(--legacy-notice);
+  --color-marigold-soft: var(--legacy-marigold-soft);
+  --color-marigold-ink: var(--legacy-marigold-ink);
+}
+
+@theme {
+  --color-marigold: #e8a21a; /* legacy, decoration only */
+  --color-marigold-strong: #a8650a; /* legacy */
+
+  /* Self-hosted via @fontsource (imported in main.jsx). Rozha One has one weight: 400. */
+  --font-heading: "Rozha One", ui-serif, Georgia, serif;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 
   /* A new step slides in; the current station glows. Used only behind motion-safe: */
   --animate-arrive: arrive 350ms ease-out both;
@@ -40,12 +111,38 @@
   }
 }
 
+/* A frosted panel. Solid where blur is unsupported or the user asks for less transparency. */
+@utility glass {
+  background-color: var(--glass-solid);
+  border: 1px solid var(--line);
+  @supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
+    background-color: var(--glass);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    background-color: var(--glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
 body {
   @apply bg-surface text-ink antialiased;
 }
 
-/* Headings use the display font everywhere, so each component doesn't have to ask for it. */
-h1, h2, h3 {
-  font-family: var(--font-display);
-  font-optical-sizing: auto; /* Fraunces' opsz axis: sharper at small sizes, more character when large */
+/* Headings use the display font everywhere. Rozha One has no bold: never let the browser fake one. */
+h1, h2, h3, .font-heading {
+  font-family: var(--font-heading);
+  font-synthesis: none;
+}
+
+/* The theme fades only while it is switching (useTheme sets the attribute for 700 ms), so ordinary
+   hovers stay instant. Unlayered, so it beats Tailwind's transition utilities for those 700 ms. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme-switching], [data-theme-switching] *, [data-theme-switching] *::before, [data-theme-switching] *::after {
+    transition-property: background-color, color, border-color, fill, stroke;
+    transition-duration: 0.7s;
+    transition-timing-function: ease;
+  }
 }

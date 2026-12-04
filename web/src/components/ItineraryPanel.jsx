@@ -10,7 +10,7 @@ const LINE_ICON = { train: TrainFront, flight: Plane }
 
 function LineIcon({ kind, mode }) {
   const Icon = kind === 'road' ? CarFront : LINE_ICON[mode]
-  return Icon ? <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent" /> : <span className="w-4 shrink-0" />
+  return Icon ? <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent-text" /> : <span className="w-4 shrink-0" />
 }
 
 const days = (n) => (n === 1 ? '1 day' : `${n} days`)
@@ -48,7 +48,7 @@ function Leg({ leg }) {
       ))}
       {url && (
         <a href={url} target="_blank" rel="noopener noreferrer"
-          className="mt-2 inline-block rounded-sm text-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+          className="mt-2 inline-block rounded-sm text-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
           Check live price<span aria-hidden="true"> ↗</span><span className="sr-only"> (opens in a new tab)</span>
         </a>
       )}

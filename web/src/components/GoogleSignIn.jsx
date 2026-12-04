@@ -19,7 +19,7 @@ function loadGoogleScript() {
 }
 
 const linkButton =
-  'rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong ' +
+  'rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong ' +
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 // phase: ready -> signing-in -> (signed in) | not-invited | pending | requested | error

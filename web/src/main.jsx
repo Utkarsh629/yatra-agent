@@ -1,6 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import '@fontsource-variable/fraunces/opsz.css' // display font, self-hosted (weight + optical-size axes)
+// Self-hosted fonts. Rozha One: latin + devanagari (the wordmark's यात्रा); Inter: weight axis.
+import '@fontsource/rozha-one/latin-400.css'
+import '@fontsource/rozha-one/devanagari-400.css'
+import '@fontsource-variable/inter/wght.css'
 import './index.css'
 import App from './App.jsx'
 

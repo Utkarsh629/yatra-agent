@@ -11,13 +11,13 @@ function PlanCard({ plan, shown, onShow }) {
   const { destination, cost } = plan.itinerary
   return (
     <div className="rounded-md border border-line bg-raised px-3 py-2">
-      <p className="font-display text-lg font-semibold">
+      <p className="font-heading text-lg font-semibold">
         {destination}: {cost.days}-day plan for {cost.people}
       </p>
       {plan.unfixable && plan.unfixable_text && <p className="text-sm">{plan.unfixable_text.headline}</p>}
       <p className="text-sm text-muted first-letter:uppercase">{plan.cost_text}</p>
       <button type="button" onClick={onShow}
-        className="mt-2 inline-flex items-center gap-1 rounded-md bg-accent/10 px-3 py-1.5 text-sm font-medium text-accent hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        className="mt-2 inline-flex items-center gap-1 rounded-md bg-accent/10 px-3 py-1.5 text-sm font-medium text-accent-text hover:bg-accent/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
         View plan<span aria-hidden="true">→</span>
       </button>
       {/* On wide screens the panel is already visible; say which card it is showing. */}

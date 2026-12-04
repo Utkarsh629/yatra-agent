@@ -1,8 +1,6 @@
-// "Yatra" in the display font, with यात्रा (the same word in Devanagari) beside it.
-// The Devanagari is decoration: aria-hidden so screen readers don't say the name twice, and
-// lang="hi" so the browser shapes it as Hindi. It uses the system's Devanagari font (macOS,
-// Windows and Android all have one), so no extra font is downloaded.
-const DEVANAGARI = "font-['Kohinoor_Devanagari','Nirmala_UI','Noto_Sans_Devanagari',sans-serif]"
+// "Yatra" in the heading font, with यात्रा (the same word in Devanagari) beside it, also in Rozha One
+// (its devanagari subset is loaded in main.jsx). The Devanagari is decoration: aria-hidden so screen
+// readers don't say the name twice, and lang="hi" so the browser shapes it as Hindi.
 
 // A short route: stations joined by a dotted line, marigold stops between teal ends. Decoration.
 function RouteLine() {
@@ -24,7 +22,7 @@ export default function Wordmark({ large = false }) {
       <h1 className={`flex items-baseline gap-2 font-semibold tracking-tight ${large ? 'text-4xl' : 'text-xl'}`}>
         Yatra
         <span lang="hi" aria-hidden="true"
-          className={`${DEVANAGARI} font-medium text-marigold-ink ${large ? 'text-2xl' : 'text-base'}`}>
+          className={`font-normal text-marigold-ink ${large ? 'text-2xl' : 'text-base'}`}>
           यात्रा
         </span>
       </h1>

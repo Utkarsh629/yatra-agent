@@ -145,7 +145,7 @@ export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTr
                   <button type="button" onClick={() => { setDraft(example); inputRef.current?.focus() }}
                     className="flex w-full items-center justify-between gap-3 rounded-md bg-accent/10 px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto">
                     {example}
-                    <span aria-hidden="true" className="text-accent">→</span>
+                    <span aria-hidden="true" className="text-accent-text">→</span>
                   </button>
                 </li>
               ))}
@@ -153,7 +153,7 @@ export default function ChatPanel({ token, initialTrip, onUnauthorized, onOpenTr
             <p className="pt-2 text-sm text-muted">
               Or{' '}
               <button type="button" onClick={onOpenTrips}
-                className="rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                className="rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
                 open a saved trip
               </button>
             </p>

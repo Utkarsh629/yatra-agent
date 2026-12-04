@@ -1,3 +1,4 @@
+import { Moon, Sun } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import ChatPanel from './components/ChatPanel.jsx'
 import GoogleSignIn from './components/GoogleSignIn.jsx'
@@ -5,6 +6,7 @@ import SampleTrip from './components/SampleTrip.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
 import Wordmark from './components/Wordmark.jsx'
+import { useTheme } from './theme.js'
 
 const SESSION_KEY = 'yatra.session'
 
@@ -28,6 +30,7 @@ export default function App() {
   const [tripsOpen, setTripsOpen] = useState(false)
   const [showSample, setShowSample] = useState(false) // signed out only
   const [notice, setNotice] = useState('') // why the last session ended, shown on the sign-in page
+  const [theme, toggleTheme] = useTheme()
 
   function signIn(newSession) { // { token, name, email, role }
     localStorage.setItem(SESSION_KEY, JSON.stringify(newSession))
@@ -81,7 +84,7 @@ export default function App() {
           <p className="mt-6 text-center text-sm text-muted">
             No invite yet?{' '}
             <button type="button" onClick={() => setShowSample(true)}
-              className="rounded-sm font-medium text-accent underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+              className="rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               View a sample trip
             </button>
           </p>
@@ -102,6 +105,11 @@ export default function App() {
           <button type="button" onClick={() => setTripsOpen(true)} className={quietButton}>My trips</button>
           <button type="button" onClick={() => newChat()} className={quietButton}>New chat</button>
           <button type="button" onClick={() => signOut()} className={quietButton}>Log out</button>
+          {/* Interim switch until the Scene's sun/moon button replaces it. */}
+          <button type="button" onClick={toggleTheme} aria-pressed={theme === 'dark'} aria-label="Dark theme"
+            className={quietButton}>
+            {theme === 'dark' ? <Moon aria-hidden="true" className="size-4" /> : <Sun aria-hidden="true" className="size-4" />}
+          </button>
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 pt-6">

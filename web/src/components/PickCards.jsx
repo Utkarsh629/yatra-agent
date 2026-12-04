@@ -16,7 +16,7 @@ export default function PickCards({ picks, disabled, onPick }) {
             <button type="button" disabled={disabled} onClick={() => onPick(c.name)}
               className="group flex h-full w-full flex-col items-start gap-1 rounded-md border border-line bg-surface p-3 text-left transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60">
               <span className="flex w-full items-baseline justify-between gap-2">
-                <span className="font-display text-lg leading-tight font-semibold">{c.name}</span>
+                <span className="font-heading text-lg leading-tight font-semibold">{c.name}</span>
                 <span className="shrink-0 rounded-sm bg-marigold-soft px-1.5 py-0.5 text-xs font-medium text-marigold-ink capitalize">
                   {c.type}
                 </span>
@@ -26,7 +26,7 @@ export default function PickCards({ picks, disabled, onPick }) {
               <span className="mt-1 text-base font-semibold">{c.total_text}*</span>
               {c.breakdown_text && <span className="text-xs text-muted">{c.breakdown_text}</span>}
               {c.reason && <span className="text-sm text-muted">{c.reason}</span>}
-              <span className="mt-auto pt-1 text-sm font-medium text-accent group-hover:text-accent-strong">
+              <span className="mt-auto pt-1 text-sm font-medium text-accent-text group-hover:text-accent-strong">
                 Plan this trip <span aria-hidden="true">→</span>
               </span>
             </button>
