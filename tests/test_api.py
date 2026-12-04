@@ -333,6 +333,12 @@ def test_cors_allows_the_frontend_origin():
     assert "access-control-allow-credentials" not in response.headers  # token header, no cookies
 
 
+def test_cors_exposes_retry_after_to_the_frontend():
+    """The web app waits Retry-After seconds before retrying a 503; cross-origin, it can only read listed headers."""
+    response = cors_client().post("/api/chat", headers={"Origin": VERCEL})
+    assert response.headers["access-control-expose-headers"] == "Retry-After"
+
+
 def test_cors_refuses_other_origins():
     response = preflight(cors_client(), "https://evil.example")
     assert response.status_code == 400

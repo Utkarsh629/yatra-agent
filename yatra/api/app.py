@@ -63,8 +63,10 @@ def add_cors(app: FastAPI, origins: list[str]) -> None:
     """Lets the frontend on another origin (Vercel) call the API. No origins: no middleware; locally the
     Vite proxy makes it one origin. No cookies (the token is a header), so allow_credentials stays False."""
     if origins:
+        # expose_headers: browsers hide Retry-After from cross-origin scripts unless listed; the web app reads it
+        # to time its one automatic retry after a 503 (server waking up).
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
-                           allow_headers=["authorization", "content-type"])
+                           allow_headers=["authorization", "content-type"], expose_headers=["Retry-After"])
 
 
 app = FastAPI(title="Yatra Agent", lifespan=lifespan)

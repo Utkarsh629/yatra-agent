@@ -47,3 +47,11 @@ test('clarify turns render no card; before the route, one "Reading your trip…"
   assert.equal(render(clarify, true), '')
   assert.match(render(progressAfter([{ type: 'step', text: 'Reading your message…' }]), true), /Reading your trip…/)
 })
+
+test('a 503 being retried: the card says the server is waking, until the first real event', () => {
+  const waking = progressReducer(initialProgress, { type: 'waking' })
+  assert.match(render(waking, true), /Waking up the server…/)
+  const answered = progressReducer(waking, { type: 'step', text: 'Reading your message…' })
+  assert.equal(answered.waking, false)
+  assert.doesNotMatch(render(answered, true), /Waking up/)
+})

@@ -1,19 +1,57 @@
 import { useCallback, useEffect, useState } from 'react'
+import { health } from './api.js'
 import ChatPanel from './components/ChatPanel.jsx'
 import GoogleSignIn from './components/GoogleSignIn.jsx'
 import { ThemeToggle } from './components/Header.jsx'
 import SampleTrip from './components/SampleTrip.jsx'
 import Scene from './components/Scene.jsx'
-import ServerBanner from './components/ServerBanner.jsx'
+import Splash from './components/Splash.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
 import Wordmark from './components/Wordmark.jsx'
 import { demoName, loadDemo } from './demo.js'
+import { ENDING_MS, PREVIEW_MS, healthCheck, splashFlag, takeFullSplash, watchHealth } from './splash.js'
 import { useTheme } from './theme.js'
 
 const SESSION_KEY = 'yatra.session'
 
 // Dev replay (demo.js): null in production builds and for unknown names. Read once, at load.
-const DEMO = demoName(typeof window === 'undefined' ? '' : window.location.search, import.meta.env.DEV)
+const SEARCH = typeof window === 'undefined' ? '' : window.location.search
+const DEMO = demoName(SEARCH, import.meta.env.DEV)
+// Dev-only splash preview (?splash=slow|fail), null in production builds.
+const SPLASH_FLAG = splashFlag(SEARCH, import.meta.env.DEV)
+const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// The health check on load, and the cold-start splash over the app while it is slow (splash.js). The screens stay
+// mounted under it, inert, so nothing they started is lost. Demo mode has no server: no check, no splash.
+export default function App() {
+  const [phase, setPhase] = useState(DEMO ? 'done' : 'checking')
+  const [full, setFull] = useState(null) // full or short splash: decided when it first shows
+  const [attempt, setAttempt] = useState(0) // bumped by the down card's Try again
+
+  useEffect(() => {
+    if (DEMO) return
+    return watchHealth({
+      check: healthCheck(SPLASH_FLAG, health),
+      giveUpAfter: SPLASH_FLAG === 'fail' ? PREVIEW_MS : undefined,
+      endingMs: reducedMotion() ? 0 : ENDING_MS, // never hold the app for an animation nobody sees
+      onPhase: (next) => {
+        if (next === 'waiting') setFull((decided) => decided ?? takeFullSplash())
+        setPhase(next)
+      },
+    })
+  }, [attempt])
+
+  const covering = phase === 'waiting' || phase === 'ending' || phase === 'down'
+  return (
+    <>
+      <div inert={covering} aria-hidden={covering || undefined}><Screens /></div>
+      {covering && (
+        <Splash phase={phase} full={full} reduced={reducedMotion()}
+          onRetry={() => { setPhase('waiting'); setAttempt((n) => n + 1) }} />
+      )}
+    </>
+  )
+}
 
 // localStorage keeps the 7-day token across reloads. Safe only because the app never renders
 // server or model text as HTML (see CLAUDE.md): an injected script could read it otherwise.
@@ -26,7 +64,7 @@ function loadSession() {
   }
 }
 
-export default function App() {
+function Screens() {
   // A function passed to useState runs once, on the first render only.
   const [session, setSession] = useState(loadSession)
   // Changing a component's `key` makes React build a fresh one: "New chat" = an empty ChatPanel.
@@ -98,7 +136,6 @@ export default function App() {
         {/* Orb from 900px, where the 416px column clears it (see Scene). */}
         <Scene theme={theme} onToggleTheme={toggleTheme} orbShowFrom="min-[900px]:block" />
         {cornerToggle('min-[900px]:hidden')}
-        <ServerBanner />
         <main className="mx-auto max-w-md px-4 py-12 sm:py-20">
           <Wordmark large />
           <p className="mt-4 text-muted">
@@ -123,7 +160,6 @@ export default function App() {
 
   return (
     <div className="min-h-dvh">
-      <ServerBanner />
       <ChatPanel key={chatKey} token={session.token} initialTrip={openedTrip}
         header={{ name: session.name, theme, onToggleTheme: toggleTheme, onNewChat: () => newChat(), onLogOut: () => signOut() }}
         onUnauthorized={signOut} onOpenTrips={() => setTripsOpen(true)} />

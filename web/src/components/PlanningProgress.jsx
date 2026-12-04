@@ -65,7 +65,7 @@ export default function PlanningProgress({ progress, steps, pending }) {
           <ol className="space-y-1">{rows.map((row) => <Row key={row.key} row={row} />)}</ol>
         </>
       ) : (
-        <p className="px-3 py-2 text-sm text-muted">Reading your trip…</p>
+        <p className="px-3 py-2 text-sm text-muted">{progress.waking ? 'Waking up the server…' : 'Reading your trip…'}</p>
       )}
       {stalled && <p role="status" className="px-3 py-1 text-xs text-muted">{STALL_NOTE}</p>}
       {rows && steps.length > 0 && (

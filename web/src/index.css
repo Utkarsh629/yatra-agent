@@ -117,6 +117,15 @@
   --animate-swap: swap .45s cubic-bezier(.4, 0, .2, 1) both;
   /* The trip timeline: each day's line grows down to the next dot (days start 0.3s apart). */
   --animate-grow-line: grow-line .5s ease-out both;
+  /* The cold-start splash (Splash.jsx; reduced motion never mounts the moving parts). The drop falls and squashes on
+     the rail (0.9s) with a ripple; vehicles cross in 1.6s; when ready the vehicle lifts as the wordmark grows (0.6s),
+     holds (0.7s), and the splash fades (0.45s): splash.js ENDING_MS. */
+  --animate-splash-drop: splash-drop .9s cubic-bezier(.5, 0, .5, 1) both;
+  --animate-splash-ripple: splash-ripple .5s .55s ease-out both;
+  --animate-splash-cross: splash-cross 1.6s linear both;
+  --animate-splash-lift: splash-lift .6s cubic-bezier(.4, 0, .2, 1) forwards;
+  --animate-splash-grow: splash-grow .6s cubic-bezier(.4, 0, .2, 1) both;
+  --animate-splash-out: splash-out .45s 1.3s ease-in forwards;
 
   @keyframes lift {
     to { opacity: 0; transform: translateY(-200px) scale(.28); }
@@ -143,6 +152,30 @@
   @keyframes beacon {
     0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 25%, transparent); }
     100% { box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 0%, transparent); }
+  }
+  @keyframes splash-drop {
+    0% { transform: translateY(-70vh); }
+    60% { transform: none; }
+    75% { transform: scale(1.35, .6); }
+    100% { transform: none; }
+  }
+  @keyframes splash-ripple {
+    from { opacity: .7; transform: scale(.4); }
+    to { opacity: 0; transform: scale(3); }
+  }
+  @keyframes splash-cross {
+    from { left: -48px; }
+    to { left: calc(100% + 48px); }
+  }
+  @keyframes splash-lift {
+    to { opacity: 0; transform: translateY(-40vh) scale(2.5); }
+  }
+  @keyframes splash-grow {
+    from { opacity: 0; transform: scale(.3); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes splash-out {
+    to { opacity: 0; }
   }
   @keyframes grow-line {  /* scale only: Tailwind's -translate-x-1/2 uses the separate `translate` property */
     from { transform: scaleY(0); }

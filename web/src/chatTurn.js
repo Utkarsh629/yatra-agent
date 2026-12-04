@@ -44,6 +44,35 @@ export function errorView({ text, status }) {
   return { heading: 'Something went wrong', text }
 }
 
+// A wait that a cancelled turn (new chat, log out) cuts short, like a cancelled fetch.
+export function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }, { once: true })
+  })
+}
+
+// The wait before the one automatic retry: Retry-After seconds, 5 when missing, never more than 10.
+export const retryDelayMs = (retryAfter) => Math.min(10, retryAfter > 0 ? retryAfter : 5) * 1000
+
+// open(): starts the request (streamChat). A 503 before the stream starts is our "server is waking up": wait and
+// try once more, saying so (onWaking). Any other error, or a second failure, goes to the caller's error card. Errors
+// after the stream has started arrive as events, never here, so they are never retried.
+export async function openStream(open, { onWaking, signal }) {
+  try {
+    return await open()
+  } catch (error) {
+    if (error?.status !== 503) throw error
+    onWaking()
+    await sleep(retryDelayMs(error.retryAfter), signal)
+    return open()
+  }
+}
+
 // "Try again" resends this.
 export const lastUserText = (messages) => messages.findLast((m) => m.role === 'user')?.text ?? ''
 

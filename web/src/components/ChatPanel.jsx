@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, endsSession, streamChat } from '../api.js'
-import { DROPPED, applyEvent, lastUserText, runTurn } from '../chatTurn.js'
+import { DROPPED, applyEvent, lastUserText, openStream, runTurn } from '../chatTurn.js'
 import { replay } from '../demo.js'
-import { initialProgress } from '../progress.js'
+import { initialProgress, progressReducer } from '../progress.js'
 import Composer from './Composer.jsx'
 import Header from './Header.jsx'
 import MessageList from './MessageList.jsx'
@@ -88,7 +88,9 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
     const signal = controller.current.signal
 
     try {
-      const events = demo ? replay(demo, { signal }) : await streamChat({ token, message, threadId: threadId.current, signal })
+      const events = demo ? replay(demo, { signal }) : await openStream(
+        () => streamChat({ token, message, threadId: threadId.current, signal }),
+        { signal, onWaking: () => updateTurn(turnId, (m) => ({ progress: progressReducer(m.progress, { type: 'waking' }) })) })
       const answered = await runTurn(events, (item) => {
         if (item.event === 'thread') threadId.current = item.data
         updateTurn(turnId, (m) => applyEvent(m, item))

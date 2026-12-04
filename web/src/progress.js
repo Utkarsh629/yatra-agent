@@ -47,6 +47,8 @@ const rank = (key) => (key === 'places' ? 1 : PLAN_STAGES.findIndex((s) => s.key
 
 export function progressReducer(state, action) {
   if (state.status !== 'running') return state // a finished turn never changes
+  if (action.type === 'waking') return { ...state, waking: true } // a 503: the one automatic retry is waiting
+  if (state.waking) state = { ...state, waking: false } // any real event means the server answered (else: same object)
   switch (action.type) {
     case 'route':
       return { ...state, route: action.route }

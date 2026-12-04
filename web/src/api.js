@@ -7,11 +7,12 @@ import { readEvents } from './sse.js'
 const BASE = import.meta.env.VITE_API_URL ?? ''
 
 export class ApiError extends Error {
-  constructor(status, message, detail = null) {
+  constructor(status, message, detail = null, retryAfter = null) {
     super(message)
     this.status = status // 0 = the server couldn't be reached
     this.code = detail?.code ?? null // set by our structured errors, e.g. "not_invited", "access_removed"
     this.detail = detail // the whole structured detail, e.g. { code, message, requested }
+    this.retryAfter = retryAfter // seconds, from a Retry-After header (the 503 "waking up"); null when absent
   }
 }
 
@@ -52,7 +53,9 @@ async function send(path, { token, body, signal } = {}) {
     const data = await response.json().catch(() => null) // an error page from a proxy may not be JSON
     const detail = data?.detail
     const structured = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : null
-    throw new ApiError(response.status, detailText(detail) || `Request failed (${response.status})`, structured)
+    const retryAfter = Number.parseInt(response.headers.get('retry-after'), 10) // NaN for an HTTP date or none
+    throw new ApiError(response.status, detailText(detail) || `Request failed (${response.status})`, structured,
+      Number.isNaN(retryAfter) ? null : retryAfter)
   }
   return response
 }
