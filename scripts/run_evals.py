@@ -6,6 +6,7 @@ Resume a run (skips cases already stored without an error or a degradation): add
 Reuse an earlier run's baseline rows instead of re-running the baseline: add --copy-baseline-from <run id>."""
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -13,12 +14,14 @@ import sys
 import time
 import uuid
 from datetime import date
+from pathlib import Path
 
 import groq
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
+import psycopg
 from psycopg.types.json import Jsonb
 
 from yatra.config import setup_logging
@@ -170,6 +173,90 @@ def run_baseline(case: Case, usage: UsageMetadataCallbackHandler):
 RUNNERS = {"yatra": run_yatra, "baseline": run_baseline}
 
 
+# ---- the database: a short connection per operation ----
+# One connection held for the whole run sat idle through LLM calls, patient retries and pauses, and Neon closed
+# it: eval 20261204-9f30bb crashed saving tight-goa ("server closed the connection unexpectedly").
+
+DB_RETRY_WAIT_S = 3.0  # before the one reconnect: a suspended Neon compute takes a few seconds to wake
+UNSAVED_DIR = Path(__file__).parent.parent / "data" / "evals" / "unsaved"  # gitignored
+
+
+def db_sleep(seconds: float) -> None:
+    time.sleep(seconds)  # a module function, so tests replace it (and connect) without waiting
+
+
+def with_db(work):
+    """work(conn) on a fresh autocommit connection, closed afterwards. A dropped or cold connection
+    (OperationalError) gets one reconnect and retry; a second failure raises."""
+    for attempt in (1, 2):
+        try:
+            with connect() as conn:
+                conn.autocommit = True
+                return work(conn)
+        except psycopg.OperationalError as error:
+            if attempt == 2:
+                raise
+            print(f"    database connection failed ({first_line(error)}); reconnecting…", flush=True)
+            db_sleep(DB_RETRY_WAIT_S)
+    raise AssertionError("unreachable: the loop returns or raises")
+
+
+def first_line(error: BaseException) -> str:
+    lines = str(error).splitlines()
+    return lines[0][:200] if lines else type(error).__name__
+
+
+def write_row(conn, row: dict) -> None:
+    with conn.transaction():  # replace an earlier errored row for this case (a retry repeats both, so it stays one row)
+        conn.execute("DELETE FROM eval_runs WHERE run_id = %s AND case_id = %s AND system = %s",
+                     (row["run_id"], row["case_id"], row["system"]))
+        conn.execute(
+            "INSERT INTO eval_runs (run_id, git_sha, provider, model, case_id, system, metrics) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (row["run_id"], row["git_sha"], row["provider"], row["model"], row["case_id"], row["system"],
+             Jsonb(row["metrics"])),
+        )
+
+
+def unsaved_path(row: dict) -> Path:
+    return UNSAVED_DIR / f"{row['run_id']}-{row['case_id']}-{row['system']}.json"
+
+
+def save_row(row: dict) -> bool:
+    """Store one result. A finished case is never lost to a database hiccup: if the write still fails after
+    the reconnect, the row goes to data/evals/unsaved/ (saved by the next resume) and the run continues."""
+    try:
+        with_db(lambda conn: write_row(conn, row))
+        return True
+    except psycopg.Error as error:
+        path = unsaved_path(row)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"    !! NOT SAVED to the database ({type(error).__name__}: {first_line(error)}); "
+              f"row kept in {path} (saved on resume)", flush=True)
+        return False
+
+
+def unsaved_rows(run_id: str) -> list[tuple[Path, dict]]:
+    return [(path, json.loads(path.read_text(encoding="utf-8")))
+            for path in sorted(UNSAVED_DIR.glob(f"{run_id}-*.json"))]
+
+
+def flush_unsaved(run_id: str) -> None:
+    """On resume: store rows an earlier run kept on disk, so their cases count as done (no LLM quota spent)."""
+    for path, row in unsaved_rows(run_id):
+        if save_row(row):
+            path.unlink()
+            print(f"  saved {path.name} from an earlier run", flush=True)
+
+
+def done_runs(run_id: str) -> set[tuple[str, str]]:
+    """(case, system) pairs already stored without an error or a degradation: resume skips them."""
+    return with_db(lambda conn: {(c, s) for c, s in conn.execute(
+        "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL "
+        "AND jsonb_array_length(COALESCE(metrics->'degraded', '[]')) = 0", (run_id,))})
+
+
 def copy_baseline(conn, source: str, run_id: str, case_ids: list[str]) -> int:
     """Copy source's baseline rows for these cases into run_id (each keeps its own git sha and model, and
     records copied_from). A case already in run_id is left alone. Returns how many rows were copied."""
@@ -233,38 +320,31 @@ def main() -> None:
     sha = git_sha()
     print(f"run {run_id} · git {sha} · provider {args.provider}  (resume: --run-id {run_id})\n", flush=True)
 
-    with connect() as conn:
-        conn.autocommit = True  # each case's row is committed at once, so a crash keeps finished cases for resume
-        if args.copy_baseline_from:
-            copied = copy_baseline(conn, args.copy_baseline_from, run_id, [c.id for c in cases])
-            print(f"copied {copied} baseline rows from run {args.copy_baseline_from}\n", flush=True)
-        done = {(c, s) for c, s in conn.execute(
-            "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL "
-            "AND jsonb_array_length(COALESCE(metrics->'degraded', '[]')) = 0", (run_id,))}  # degraded: run again
-        before_run = pacer(args.pause_s)
-        try:
-            for case in cases:
-                for system in systems:
-                    if (case.id, system) in done:
-                        print(f"  {case.id} / {system}: done earlier, skipped")
-                        continue
-                    before_run()  # skipped (done earlier) runs used no quota: no pause for them
-                    print(f"  {case.id} / {system}…", flush=True)
-                    metrics, model = run_case(case, system)
-                    with conn.transaction():  # replace an earlier errored row for this case
-                        conn.execute("DELETE FROM eval_runs WHERE run_id = %s AND case_id = %s AND system = %s",
-                                     (run_id, case.id, system))
-                        conn.execute(
-                            "INSERT INTO eval_runs (run_id, git_sha, provider, model, case_id, system, metrics) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                            (run_id, sha, args.provider, model, case.id, system, Jsonb(metrics)),
-                        )
-                    verdict = metrics["error"] or ("pass" if metrics["passed"] else "fail")
-                    print(f"    {verdict}", flush=True)
-        except DailyQuotaExceeded as error:
-            print(f"\nDaily quota used up ({error}). Resume tomorrow with: --run-id {run_id}\n")
-        rows = [{"case_id": c, "system": s, "metrics": m} for c, s, m in conn.execute(
-            "SELECT case_id, system, metrics FROM eval_runs WHERE run_id = %s ORDER BY id", (run_id,))]
+    if args.copy_baseline_from:
+        copied = with_db(lambda conn: copy_baseline(conn, args.copy_baseline_from, run_id, [c.id for c in cases]))
+        print(f"copied {copied} baseline rows from run {args.copy_baseline_from}\n", flush=True)
+    flush_unsaved(run_id)
+    done = done_runs(run_id)  # degraded rows are not in it: they run again
+    before_run = pacer(args.pause_s)
+    try:
+        for case in cases:
+            for system in systems:
+                if (case.id, system) in done:
+                    print(f"  {case.id} / {system}: done earlier, skipped")
+                    continue
+                before_run()  # skipped (done earlier) runs used no quota: no pause for them
+                print(f"  {case.id} / {system}…", flush=True)
+                metrics, model = run_case(case, system)
+                # A fresh connection per write: none is held across the LLM work above (Neon drops idle ones).
+                save_row({"run_id": run_id, "git_sha": sha, "provider": args.provider, "model": model,
+                          "case_id": case.id, "system": system, "metrics": metrics})
+                verdict = metrics["error"] or ("pass" if metrics["passed"] else "fail")
+                print(f"    {verdict}", flush=True)
+    except DailyQuotaExceeded as error:
+        print(f"\nDaily quota used up ({error}). Resume tomorrow with: --run-id {run_id}\n")
+    rows = with_db(lambda conn: [{"case_id": c, "system": s, "metrics": m} for c, s, m in conn.execute(
+        "SELECT case_id, system, metrics FROM eval_runs WHERE run_id = %s ORDER BY id", (run_id,))])
+    rows += [{key: row[key] for key in ("case_id", "system", "metrics")} for _, row in unsaved_rows(run_id)]
     print(summarize(rows, f"Eval run {run_id} · git {sha} · {args.provider}", load_audit()))
 
 

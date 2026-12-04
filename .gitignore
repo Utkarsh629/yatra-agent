@@ -6,3 +6,5 @@ node_modules/
 dist/
 .DS_Store
 CLAUDE.md
+# Eval rows a database hiccup kept off Neon (scripts/run_evals.py saves them on resume)
+data/evals/unsaved/

@@ -1,3 +1,4 @@
+import json
 """Eval metrics: plain code, no LLM (conftest turns keys and tracing off)."""
 
 import pytest
@@ -520,3 +521,126 @@ def test_summary_shows_input_output_and_cached_tokens():
     extra = {"latency_s": 1.0, "error": None, **new}
     text = summarize([{"case_id": "a", "system": "baseline", "metrics": {**score(case(), baseline_outcome(case(), plan())), **extra}}], "t")
     assert "tokens in / out / cached" in text and "| 10,000 / 1,500 / 6,000 (60%) |" in text
+
+
+# ---- the database: short connections, one reconnect, rows never lost (eval 20261204-9f30bb crashed saving) ----
+
+class FakeDB:
+    """A tiny eval_runs table behind fake psycopg connections. failures: the next operations that fail
+    ("connect" = Neon still waking, "execute" = the connection was dropped while idle)."""
+
+    def __init__(self, failures=()):
+        self.rows: dict[tuple[str, str, str], dict] = {}  # (run, case, system) -> metrics, in insert order
+        self.failures = list(failures)
+        self.connections = 0
+
+    def fail(self, where: str) -> None:
+        import psycopg
+        if self.failures and self.failures[0] == where:
+            self.failures.pop(0)
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    def connect(self):
+        self.connections += 1
+        self.fail("connect")
+        return FakeConn(self)
+
+
+class FakeConn:
+    def __init__(self, db: FakeDB):
+        self.db, self.autocommit = db, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def transaction(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+    def execute(self, sql: str, params=()):
+        self.db.fail("execute")
+        rows = self.db.rows
+        if sql.startswith("DELETE"):
+            rows.pop(tuple(params), None)
+        elif sql.startswith("INSERT"):
+            run, _sha, _provider, _model, case_id, system, metrics = params
+            rows[(run, case_id, system)] = metrics.obj  # Jsonb wraps the dict
+        elif sql.startswith("SELECT case_id, system FROM"):
+            return [(c, s) for (r, c, s), m in rows.items()
+                    if r == params[0] and m.get("error") is None and not m.get("degraded")]
+        elif sql.startswith("SELECT case_id, system, metrics"):
+            return [(c, s, m) for (r, c, s), m in rows.items() if r == params[0]]
+        return []
+
+
+def metrics(**extra) -> dict:
+    return {**score(case(), baseline_outcome(case(), plan())), "latency_s": 1.0, "error": None,
+            "tokens_in": 1, "tokens_out": 1, "tokens_cached": 0, **extra}
+
+
+def row(case_id: str = "tight-goa", **extra) -> dict:
+    return {"run_id": "r1", "git_sha": "abc", "provider": "groq", "model": "m", "case_id": case_id,
+            "system": "yatra", "metrics": metrics(**extra)}
+
+
+@pytest.fixture
+def runner_db(monkeypatch, tmp_path):
+    """The runner on a fake database: waits recorded (not slept), unsaved rows under tmp_path."""
+    runner, db, waits = load_runner(), FakeDB(), []
+    monkeypatch.setattr(runner, "connect", db.connect)
+    monkeypatch.setattr(runner, "db_sleep", waits.append)
+    monkeypatch.setattr(runner, "UNSAVED_DIR", tmp_path / "unsaved")
+    return runner, db, waits
+
+
+@pytest.mark.parametrize("failure", ["execute", "connect"])  # dropped while idle / compute still waking
+def test_a_write_survives_one_failed_connection(runner_db, failure):
+    runner, db, waits = runner_db
+    db.failures = [failure]
+    assert runner.save_row(row()) is True
+    assert list(db.rows) == [("r1", "tight-goa", "yatra")]
+    assert waits == [runner.DB_RETRY_WAIT_S] and db.connections == 2  # a fresh connection for the retry
+    assert not runner.UNSAVED_DIR.exists()
+
+
+def test_a_write_that_fails_twice_is_kept_on_disk_and_saved_on_resume(runner_db):
+    runner, db, _ = runner_db
+    db.failures = ["execute", "execute"]
+    assert runner.save_row(row()) is False  # no exception: the run continues
+    [path] = runner.UNSAVED_DIR.glob("*.json")
+    assert path.name == "r1-tight-goa-yatra.json"
+    assert json.loads(path.read_text())["metrics"]["passed"] == row()["metrics"]["passed"]
+    assert db.rows == {}
+
+    runner.flush_unsaved("r1")  # the next resume, with the database back
+    assert list(db.rows) == [("r1", "tight-goa", "yatra")] and not path.exists()
+
+
+def test_resume_skips_finished_cases_and_reruns_degraded_ones(runner_db, monkeypatch):
+    """main() end to end on the fake database: finished rows (stored, or kept on disk by a crash) are skipped;
+    a degraded row runs again."""
+    import os
+    import sys
+    runner, db, _ = runner_db
+    db.rows[("r1", "tight-goa", "yatra")] = metrics()  # finished
+    db.rows[("r1", "impossible-leh", "yatra")] = metrics(degraded=[{"event": "fix_skipped", "error": "429"}])
+    runner.UNSAVED_DIR.mkdir()
+    (runner.UNSAVED_DIR / "r1-kids-ooty-yatra.json").write_text(json.dumps(row("kids-ooty")))  # finished, unsaved
+
+    ran = []
+
+    def run_case(case, system):
+        ran.append(case.id)
+        return metrics(), "m"
+
+    monkeypatch.setattr(runner, "run_case", run_case)
+    monkeypatch.setattr(os, "environ", dict(os.environ))  # configure_env writes os.environ
+    monkeypatch.setattr(sys, "argv", ["run_evals.py", "--system", "yatra", "--run-id", "r1", "--pause-s", "0",
+                                      "--cases", "tight-goa,impossible-leh,kids-ooty"])
+    runner.main()
+    assert ran == ["impossible-leh"]  # only the degraded row ran again
+    assert not list(runner.UNSAVED_DIR.glob("*.json"))  # the kept row was saved, so kids-ooty was skipped
+    assert db.rows[("r1", "impossible-leh", "yatra")]["degraded"] == []  # replaced by the clean re-run
