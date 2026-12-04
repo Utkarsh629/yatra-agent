@@ -7,7 +7,9 @@ from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from typing import Annotated
 
+import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
@@ -42,13 +44,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.users = MemoryUsers()
         yield
     else:
-        from psycopg_pool import ConnectionPool
-        from yatra.graph.build import CONNECTION_KWARGS, build_graph, pooled_checkpointer
-        # One pool for the checkpointer and the usage counter; `with` closes it at shutdown.
-        # check= tests a connection before lending it: Neon closes idle connections when it suspends,
-        # and without the check the first request after a quiet spell would fail.
-        with ConnectionPool(require("DATABASE_URL"), kwargs=CONNECTION_KWARGS, min_size=1, max_size=5,
-                            check=ConnectionPool.check_connection) as pool:
+        from yatra.graph.build import api_pool, build_graph, pooled_checkpointer
+        # One pool for the checkpointer, users, trips and usage; `with` opens it and closes it at shutdown.
+        with api_pool(require("DATABASE_URL")) as pool:
             app.state.graph = build_graph(pooled_checkpointer(pool))
             app.state.usage = PostgresUsage(pool)
             app.state.trips = PostgresTrips(pool)
@@ -71,6 +69,19 @@ def add_cors(app: FastAPI, origins: list[str]) -> None:
 
 app = FastAPI(title="Yatra Agent", lifespan=lifespan)
 add_cors(app, allowed_origins())  # at import, not in the lifespan: middleware can't be added once the app starts
+
+DB_WAKING = "Server is waking up, please try again in a few seconds."
+
+
+@app.exception_handler(psycopg.OperationalError)  # PoolTimeout and a dropped connection are OperationalErrors
+def database_unavailable(request: Request, error: psycopg.OperationalError) -> JSONResponse:
+    """A database error before a response starts (sign-in check, daily limit, trips) becomes a 503 the UI shows,
+    not a raw 500. Live: the first request after an idle spell got PoolTimeout while Neon woke up. Once a chat
+    stream has started, turn_events turns errors into an error event instead."""
+    lines = str(error).splitlines()
+    logger.warning("Database unavailable on %s %s (%s: %s)", request.method, request.url.path,
+                   type(error).__name__, lines[0][:200] if lines else "")
+    return JSONResponse({"detail": DB_WAKING}, status_code=503, headers={"Retry-After": "5"})
 
 
 class GoogleIn(BaseModel):

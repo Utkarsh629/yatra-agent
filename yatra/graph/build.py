@@ -36,8 +36,9 @@ CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
 
 # The settings PostgresSaver needs (the same ones LangGraph's own pool sets): autocommit (setup()
 # creates indexes outside a transaction), prepare_threshold=0 (Neon's pooler can't keep prepared
-# statements), dict rows (the saver reads columns by name).
-CONNECTION_KWARGS = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}
+# statements), dict rows (the saver reads columns by name). connect_timeout: a connect to a Neon compute
+# that is waking up fails after 10 s and is retried, instead of waiting with no limit (libpq's default).
+CONNECTION_KWARGS = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 10}
 
 
 @contextmanager  # turns this generator into a `with` block: code after `yield` runs on exit
@@ -48,6 +49,15 @@ def postgres_checkpointer() -> Iterator[PostgresSaver]:
         saver = PostgresSaver(conn, serde=CHECKPOINT_SERDE)
         saver.setup()  # creates or migrates the checkpoint tables; safe to re-run
         yield saver
+
+
+def api_pool(conninfo: str) -> ConnectionPool:
+    """The API's pool; open it with `with`. Neon (free tier) suspends its compute after 5 min idle and drops
+    every connection. check: each connection is tested before it is lent, and a dropped one is replaced.
+    min_size=0 with max_idle=60: an unused connection is closed after about a minute (max_idle only closes
+    connections above min_size), so few are left to go stale while Neon sleeps."""
+    return ConnectionPool(conninfo, kwargs=CONNECTION_KWARGS, min_size=0, max_size=5, max_idle=60,
+                          check=ConnectionPool.check_connection, open=False)
 
 
 def pooled_checkpointer(pool: ConnectionPool) -> PostgresSaver:

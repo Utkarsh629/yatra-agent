@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import GoogleAPIError
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
 
 from yatra.api import fake_graph
 from yatra.api.app import add_cors, allowed_origins, app
@@ -342,3 +344,68 @@ def test_allowed_origins_parsing(monkeypatch):
     assert allowed_origins() == [VERCEL, "http://localhost:5173"]
     monkeypatch.setenv("ALLOWED_ORIGINS", "")
     assert allowed_origins() == []
+
+
+# ---- the database asleep (live: the first POST /api/chat after an idle spell was a raw 500 with PoolTimeout) ----
+
+class DeadPool:
+    """Stands in for the psycopg pool: connection() raises what the real one did (PoolTimeout), or lends a
+    connection whose server is gone (Neon suspended), which fails on its first query."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def connection(self):
+        import contextlib
+
+        error = self.error
+
+        class Dead:
+            def execute(self, *args, **kwargs):
+                raise error
+
+        if isinstance(error, PoolTimeout):
+            raise error
+        return contextlib.nullcontext(Dead())
+
+
+@pytest.mark.parametrize("error", [
+    PoolTimeout("couldn't get a connection after 30.00 sec"),
+    OperationalError("consuming input failed: server closed the connection unexpectedly"),
+], ids=["pool-timeout", "dead-connection"])
+def test_database_asleep_before_the_stream_is_a_clean_503(client, error):
+    from yatra.api.app import DB_WAKING
+    from yatra.api.users import PostgresUsers
+
+    headers = login(client)  # signed in while the database was up
+    client.app.state.users = PostgresUsers(DeadPool(error))  # the sign-in check reads users on every request
+    response = client.post("/api/chat", json={"message": "plan it"}, headers=headers)
+    assert response.status_code == 503  # not a raw 500
+    assert response.json() == {"detail": DB_WAKING}  # the UI shows detail as the message (web/src/api.js)
+    assert response.headers["retry-after"] == "5"
+    assert client.get("/api/trips", headers=headers).status_code == 503  # every route, not just chat
+
+
+@pytest.mark.integration
+def test_api_pool_replaces_a_connection_neon_dropped():
+    """The root fix, on the real pool and Neon: a pooled connection whose socket the server side dropped (as when
+    Neon suspends) fails the checkout check and is replaced, so the request still gets a working connection."""
+    import os
+    import socket
+    import time
+
+    from yatra.config import require
+    from yatra.graph.build import api_pool
+
+    with api_pool(require("DATABASE_URL")) as pool:
+        with pool.connection() as conn:
+            conn.execute("SELECT 1")
+            dropped = conn
+        # Shut the socket under the connection: it still looks open to psycopg, like a connection Neon closed.
+        socket.socket(fileno=os.dup(dropped.pgconn.socket)).shutdown(socket.SHUT_RDWR)
+        start = time.monotonic()
+        with pool.connection() as conn:
+            assert conn is not dropped
+            assert conn.execute("SELECT 1 AS ok").fetchone() == {"ok": 1}
+        assert time.monotonic() - start < 15  # well inside the pool's 30 s timeout
+        assert pool.get_stats().get("connections_lost") == 1  # the checkout check caught it, not luck
