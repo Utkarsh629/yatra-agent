@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { health } from './api.js'
 import ChatPanel from './components/ChatPanel.jsx'
-import GoogleSignIn from './components/GoogleSignIn.jsx'
+import Landing from './components/Landing.jsx'
 import { ThemeToggle } from './components/Header.jsx'
 import SampleTrip from './components/SampleTrip.jsx'
 import Scene from './components/Scene.jsx'
 import Splash from './components/Splash.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
-import Wordmark from './components/Wordmark.jsx'
 import { demoName, loadDemo } from './demo.js'
 import { ENDING_MS, PREVIEW_MS, healthCheck, splashFlag, takeFullSplash, watchHealth } from './splash.js'
 import { useTheme } from './theme.js'
@@ -119,13 +118,9 @@ function Screens() {
   if (!session && showSample) {
     return (
       <>
-        {/* Orb from 1120px, where the 640px column clears it (see Scene). */}
-        <Scene theme={theme} onToggleTheme={toggleTheme} orbShowFrom="min-[1120px]:block" />
-        {cornerToggle('min-[1120px]:hidden')}
-        <main className="mx-auto max-w-2xl px-4 py-8">
-          <div className="mb-6"><Wordmark /></div>
-          <SampleTrip onBack={() => setShowSample(false)} />
-        </main>
+        {/* No orb here: the top bar has the theme toggle. */}
+        <Scene theme={theme} onToggleTheme={toggleTheme} orbShowFrom="" />
+        <SampleTrip theme={theme} onToggleTheme={toggleTheme} onBack={() => setShowSample(false)} />
       </>
     )
   }
@@ -136,24 +131,7 @@ function Screens() {
         {/* Orb from 900px, where the 416px column clears it (see Scene). */}
         <Scene theme={theme} onToggleTheme={toggleTheme} orbShowFrom="min-[900px]:block" />
         {cornerToggle('min-[900px]:hidden')}
-        <main className="mx-auto max-w-md px-4 py-12 sm:py-20">
-          <Wordmark large />
-          <p className="mt-4 text-muted">
-            Plan a family or group trip in India: places that fit your budget and season, then a
-            day-by-day plan with trains, flights and costs.
-          </p>
-          <div className="mt-8 rounded-md border border-line bg-raised p-6">
-            <h2 className="mb-4 text-lg font-medium">Sign in</h2>
-            <GoogleSignIn onSignIn={signIn} notice={notice} />
-          </div>
-          <p className="mt-6 text-center text-sm text-muted">
-            No invite yet?{' '}
-            <button type="button" onClick={() => setShowSample(true)}
-              className="rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-              View a sample trip
-            </button>
-          </p>
-        </main>
+        <Landing onSignIn={signIn} notice={notice} onShowSample={() => setShowSample(true)} />
       </div>
     )
   }

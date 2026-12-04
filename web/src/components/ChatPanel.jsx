@@ -26,7 +26,8 @@ function seedMessages(trip) {
 }
 
 // Owns one chat: its messages, its server thread id, the turn in progress, and which plan is shown.
-// Wide screens (lg) show the chat and the plan side by side; narrow ones switch between them.
+// Wide screens (lg) show the chat and the plan side by side; narrow ones are one flow: the conversation, the plan
+// right after the last message, and the composer pinned to the bottom.
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
 // It also draws the screen's Scene and Header, because both depend on whether the chat is still empty.
 // header: Header's props (name, onNewChat, onLogOut, theme…); onOpenTrips is shared with it.
@@ -37,7 +38,6 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [shownPlanId, setShownPlanId] = useState(initialTrip?.id ?? null) // the turn whose plan the panel shows
-  const [view, setView] = useState(initialTrip ? 'plan' : 'chat') // narrow screens only: 'chat' or 'plan'
   const [leaving, setLeaving] = useState(false) // Welcome is playing its exit after the first send
   const [arrived, setArrived] = useState(false) // the chat replaced Welcome: the header wordmark pops in
   // Refs hold values that must not trigger a re-render: the thread id is only read when sending.
@@ -122,16 +122,10 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
     }
   }
 
-  // requestAnimationFrame: focus after React has shown the new view (a hidden element can't take focus).
+  // requestAnimationFrame: focus after React has rendered that plan. Focusing scrolls it into view (narrow screens).
   function showPlan(turnId) {
     setShownPlanId(turnId)
-    setView('plan')
     requestAnimationFrame(() => planHeadingRef.current?.focus())
-  }
-
-  function backToChat() {
-    setView('chat')
-    requestAnimationFrame(() => inputRef.current?.focus())
   }
 
   const shownPlan = messages.find((m) => m.id === shownPlanId)?.plan
@@ -175,31 +169,26 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
             inputRef={inputRef} onOpenTrips={onOpenTrips} leaving={leaving} />
         </main>
       ) : (
-        <main className="mx-auto max-w-6xl px-4 pt-6">
-          {/* Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
-              keeps streaming and the draft survives while the plan is open. */}
-          <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
-            <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
+        <main className="mx-auto max-w-6xl px-4 pt-6 pb-4">
+          {/* Narrow: one column in DOM order (conversation, plan, composer). From lg: the chat column (messages,
+              then the composer right under them) beside the plan, which spans both rows. */}
+          <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8">
+            <div className="min-w-0 lg:col-start-1 lg:row-start-1">
               <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}
                 onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} onSend={send}
                 onRetry={() => send(lastUserText(messages))} />
-              <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
-                disabled={streaming} inputRef={inputRef} />
             </div>
 
-            {/* The plan column scrolls on its own beside the chat; tabIndex 0 lets keyboard users scroll it. */}
-            <aside aria-label="Trip plan" tabIndex={0}
-              className={`${view === 'plan' ? 'block' : 'hidden'} pb-8 focus-visible:outline-2 focus-visible:outline-accent lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pr-2`}>
-              <button type="button" onClick={backToChat}
-                className="mb-4 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden">
-                <span aria-hidden="true">← </span>Back to chat
-              </button>
-              {planRunning ? (
-                <TripSkeleton />
-              ) : shownPlan ? (
-                <TripPanel plan={shownPlan} headingRef={planHeadingRef} />
-              ) : null /* no plan yet: the sky stays empty */}
-            </aside>
+            {(planRunning || shownPlan) && (
+              // From lg the plan column scrolls on its own beside the chat; tabIndex 0 lets keyboard users scroll it.
+              <aside aria-label="Trip plan" tabIndex={0}
+                className="min-w-0 focus-visible:outline-2 focus-visible:outline-accent lg:sticky lg:top-4 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pr-2 lg:pb-8">
+                {planRunning ? <TripSkeleton /> : <TripPanel plan={shownPlan} headingRef={planHeadingRef} />}
+              </aside>
+            )}
+
+            <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
+              disabled={streaming} inputRef={inputRef} className="lg:col-start-1 lg:row-start-2" />
           </div>
         </main>
       )}

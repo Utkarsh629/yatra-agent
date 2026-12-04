@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Layout screenshots from the headless-Chrome check (local only)
+.screenshots/

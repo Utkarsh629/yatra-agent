@@ -17,7 +17,8 @@ let vite, MessageList, ErrorCard, FollowUps
 
 before(async () => {
   vite = await startVite()
-  ;({ default: MessageList, ErrorCard, FollowUps } = await vite.ssrLoadModule('/src/components/MessageList.jsx'))
+  ;({ default: MessageList, FollowUps } = await vite.ssrLoadModule('/src/components/MessageList.jsx'))
+  ;({ default: ErrorCard } = await vite.ssrLoadModule('/src/components/ErrorCard.jsx'))
 })
 
 after(() => vite?.close())

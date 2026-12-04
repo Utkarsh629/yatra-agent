@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { FOLLOW_UPS, clarifyParts, errorView } from '../chatTurn.js'
+import { FOLLOW_UPS, clarifyParts } from '../chatTurn.js'
+import ErrorCard from './ErrorCard.jsx'
 import PickCards from './PickCards.jsx'
 import PlanningProgress from './PlanningProgress.jsx'
 
@@ -9,8 +10,6 @@ import PlanningProgress from './PlanningProgress.jsx'
 // on its own would fail contrast.
 
 const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-// The btn colours; disabled fades only the fill (60% light, 40% dark), as on the composer.
-const btn = `min-h-11 rounded-xl bg-btn px-4 font-medium text-btn-text enabled:hover:opacity-90 ${focusRing} disabled:cursor-not-allowed disabled:bg-btn/60 dark:disabled:bg-btn/40`
 const assistantCard = 'glass rounded-2xl rounded-bl-sm px-4 py-3' // tail corner bottom-left
 
 // A turn that produced a plan shows this short card instead of the long plan text: the full plan
@@ -50,18 +49,6 @@ export function ClarifyCard({ text }) {
   )
 }
 
-// onRetry: only on the newest turn, and not while another runs (null hides the button).
-export function ErrorCard({ message, onRetry, disabled }) {
-  const { heading, text } = errorView(message)
-  return (
-    <section aria-label={heading} className={assistantCard}>
-      <h2 className="text-xl leading-tight text-accent-text">{heading}</h2>
-      <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
-      {onRetry && <button type="button" onClick={onRetry} disabled={disabled} className={`mt-3 ${btn}`}>Try again</button>}
-    </section>
-  )
-}
-
 export function FollowUps({ onSend }) {
   return (
     <ul aria-label="Change this plan" className="flex flex-wrap gap-2">
@@ -89,7 +76,8 @@ function AssistantContent({ m, latest, streaming, shownPlanId, onPick, onShowPla
   // The cards carry everything the numbered reply said, so the long text isn't shown.
   if (m.picks?.picks.length > 0) return <PickCards picks={m.picks} disabled={streaming} onPick={onPick} />
   if (!m.text) return null
-  if (m.error) return <ErrorCard message={m} onRetry={latest ? onRetry : null} disabled={streaming} />
+  // onRetry: only on the newest turn, and not while another runs.
+  if (m.error) return <ErrorCard message={m} onRetry={latest ? onRetry : null} disabled={streaming} tail />
   if (m.progress?.route === 'clarify') return <ClarifyCard text={m.text} />
   // info: the daily limit, an opened trip's note. Plain replies: the same glass, full-contrast text.
   return (

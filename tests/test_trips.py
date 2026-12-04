@@ -32,7 +32,8 @@ def check_store(store, plan: dict, ravi: int = 1, priya: int = 2, thread: str = 
     store.save(ravi, thread, plan, REQUEST)  # re-plan in the same chat
     [again] = store.list(ravi)
     assert again["id"] == first["id"] and again["created_at"] == first["created_at"]  # replaced, not added
-    assert (again["destination"], again["days"]) == (plan["itinerary"]["destination"], len(plan["itinerary"]["days"]))
+    assert (again["destination"], again["days"], again["people"]) == (
+        plan["itinerary"]["destination"], len(plan["itinerary"]["days"]), plan["itinerary"]["cost"]["people"])
 
     store.save(priya, thread, {**plan, "problems": []}, None)  # another user can't overwrite it
     assert store.get(ravi, first["id"])["plan"] == plan  # with its request: exactly the live event

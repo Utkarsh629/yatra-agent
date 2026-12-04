@@ -139,8 +139,9 @@ function Day({ day, index, count, note }) {
   const kind = dayKind(index, count)
   const delay = (extra = 0) => ({ animationDelay: `${(index * 0.3 + extra).toFixed(2)}s` })
   return (
-    <li className="grid grid-cols-[96px_24px_minmax(0,1fr)] gap-x-4 pb-8 last:pb-0">
-      <div aria-hidden="true" className="motion-safe:animate-rise" style={delay()}>
+    // Below sm (phones) there is no room for the 96px label column: the label goes above the day's content.
+    <li className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-4 pb-8 last:pb-0 sm:grid-cols-[96px_24px_minmax(0,1fr)]">
+      <div aria-hidden="true" className="hidden motion-safe:animate-rise sm:block" style={delay()}>
         <p className="font-heading text-xl leading-tight">Day {String(day.day).padStart(2, '0')}</p>
         <p className="text-sm text-muted">{kind}</p>
       </div>
@@ -154,6 +155,9 @@ function Day({ day, index, count, note }) {
         )}
       </div>
       <div className="min-w-0 motion-safe:animate-rise" style={delay(0.1)}>
+        <p aria-hidden="true" className="mb-1 text-sm text-muted sm:hidden">
+          <span className="font-heading text-base text-text">Day {String(day.day).padStart(2, '0')}</span> · {kind}
+        </p>
         <h3 className="text-[20px] leading-tight sm:text-[22px]">
           <span className="sr-only">Day {day.day}, {kind}: </span>{day.title}
         </h3>
@@ -214,7 +218,7 @@ export default function TripPanel({ plan, headingRef }) {
   const lastDayText = plan.last_day_text ?? null
 
   return (
-    <article className="space-y-6">
+    <article className="space-y-6 break-words">
       {banner && <UnfixableBanner text={plan.unfixable_text} problems={blocking} headingRef={headingRef} />}
       <BoardingPass plan={plan} headingRef={banner ? undefined : headingRef} />
       <Timeline days={itinerary.days} lastDayText={lastDayText} />

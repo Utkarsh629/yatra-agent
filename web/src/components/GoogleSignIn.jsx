@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, devSignIn, getConfig, googleSignIn, requestAccess } from '../api.js'
+import { btn, field } from '../ui.js'
+import ErrorCard from './ErrorCard.jsx'
 
 // Google Identity Services. It must load from Google (it can't be self-hosted); loaded only on this
 // sign-in page, so signed-in users and sample-trip visitors never fetch it.
@@ -18,19 +20,20 @@ function loadGoogleScript() {
   })
 }
 
-const linkButton =
-  'rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong ' +
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-
 // phase: ready -> signing-in -> (signed in) | not-invited | pending | requested | error
 export default function GoogleSignIn({ onSignIn, notice }) {
   const [config, setConfig] = useState(null)
   const [phase, setPhase] = useState('ready')
-  const [message, setMessage] = useState('')
+  const [error, setError] = useState(null) // { text, status } for ErrorCard (its friendly wording)
   const [attempt, setAttempt] = useState(0) // bumped by "Try again" to reload config and the button
   const buttonRef = useRef(null)
   const credential = useRef(null) // Google's ID token, kept in memory for "Request access" (valid ~1 h)
   const statusRef = useRef(null)
+
+  function fail(err, text = err.message) {
+    setError({ text, status: err.status })
+    setPhase('error')
+  }
 
   async function handleCredential(idToken) {
     credential.current = idToken
@@ -42,8 +45,7 @@ export default function GoogleSignIn({ onSignIn, notice }) {
       if (error instanceof ApiError && error.code === 'not_invited') {
         setPhase(error.detail.requested ? 'pending' : 'not-invited')
       } else {
-        setMessage(error.message)
-        setPhase('error')
+        fail(error)
       }
     }
   }
@@ -70,8 +72,7 @@ export default function GoogleSignIn({ onSignIn, notice }) {
       })
       .catch((error) => {
         if (cancelled) return
-        setMessage(error.message)
-        setPhase('error')
+        fail(error)
       })
     return () => { cancelled = true }
   }, [attempt])
@@ -87,13 +88,12 @@ export default function GoogleSignIn({ onSignIn, notice }) {
       setPhase('requested')
     } catch (error) {
       // 401 here usually means the Google token (about an hour) has expired.
-      setMessage(error.status === 401 ? 'Please sign in with Google again, then ask for access.' : error.message)
-      setPhase('error')
+      fail(error, error.status === 401 ? 'Please sign in with Google again, then ask for access.' : error.message)
     }
   }
 
   function tryAgain() {
-    setMessage('')
+    setError(null)
     setPhase('ready')
     setAttempt((n) => n + 1)
   }
@@ -107,73 +107,59 @@ export default function GoogleSignIn({ onSignIn, notice }) {
     } catch (error) {
       if (error instanceof ApiError && error.code === 'not_invited') setPhase('not-invited')
       else {
-        setMessage(error.message)
-        setPhase('error')
+        fail(error)
       }
     }
   }
 
-  const outcome = {
-    'not-invited': (
-      <>
-        <p className="font-semibold">Yatra is invite-only.</p>
-        <p className="mt-1">Ask for access and the owner will add you.</p>
-        <button type="button" onClick={askForAccess}
-          className="mt-3 rounded-md bg-accent px-4 py-2 text-sm font-medium text-surface hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-          Request access
-        </button>
-      </>
-    ),
-    pending: (
-      <>
-        <p className="font-semibold">Your request is pending.</p>
-        <p className="mt-1">You can sign in as soon as the owner adds you.</p>
-      </>
-    ),
-    requested: (
-      <>
-        <p className="font-semibold">Thanks, your request is in.</p>
-        <p className="mt-1">You can sign in as soon as the owner adds you.</p>
-      </>
-    ),
-    error: (
-      <>
-        <p>{message}</p>
-        <button type="button" onClick={tryAgain} className={`mt-2 text-sm ${linkButton}`}>Try again</button>
-      </>
-    ),
-  }[phase]
+  // Not invited / pending / requested: a calm tinted note with a heading. Errors: the shared error card.
+  const notes = {
+    'not-invited': ['Yatra is invite-only.', 'Ask for access and the owner will add you.'],
+    pending: ['Your request is pending.', 'You can sign in as soon as the owner adds you.'],
+    requested: ['Thanks, your request is in.', 'You can sign in as soon as the owner adds you.'],
+  }
+  const note = notes[phase]
 
   return (
     <div className="space-y-4">
-      {notice && <p role="status" className="rounded-md bg-marigold-soft px-3 py-2 text-sm text-ink">{notice}</p>}
+      {notice && <p role="status" className="tint-soft rounded-xl px-4 py-3 text-sm text-text">{notice}</p>}
       <p className="text-sm text-muted">Sign in with your Google account. Yatra is invite-only for now.</p>
 
-      {/* Google draws its own button (an iframe) into this box. */}
-      <div ref={buttonRef} className="flex min-h-11 justify-center" aria-busy={!config} />
-      {!config && phase !== 'error' && <p role="status" className="text-center text-sm text-muted">Loading sign-in…</p>}
-      {phase === 'signing-in' && <p role="status" className="text-center text-sm text-muted">Signing you in…</p>}
+      {/* Google draws its own button (an iframe) into this box. A fixed height, with the loading line inside it,
+          so the card doesn't jump when the button arrives. */}
+      <div className="relative min-h-[88px]">
+        <div ref={buttonRef} className="flex justify-center pt-5" aria-busy={!config} />
+        {(phase === 'signing-in' || (!config && phase !== 'error')) && (
+          <p role="status" className="absolute inset-0 flex items-center justify-center text-sm text-muted">
+            {phase === 'signing-in' ? 'Signing you in…' : 'Loading sign-in…'}
+          </p>
+        )}
+      </div>
 
-      {outcome && (
-        // tabIndex -1: focusable from code (the effect above), not a Tab stop.
-        <div ref={statusRef} tabIndex={-1} role="status"
-          className={`rounded-md px-3 py-3 text-sm outline-none ${phase === 'error'
-            ? 'bg-danger-soft text-danger' : 'bg-notice text-ink'}`}>
-          {outcome}
+      {/* tabIndex -1: focusable from code (the effect above), not a Tab stop. */}
+      {note && (
+        <div ref={statusRef} tabIndex={-1} role="status" className="tint-soft rounded-xl px-4 py-3 outline-none">
+          <h3 className="text-lg leading-tight">{note[0]}</h3>
+          <p className="mt-1 text-sm">{note[1]}</p>
+          {phase === 'not-invited' && (
+            <button type="button" onClick={askForAccess} className={`mt-3 ${btn}`}>Request access</button>
+          )}
+        </div>
+      )}
+      {phase === 'error' && error && (
+        <div ref={statusRef} tabIndex={-1} role="status" className="outline-none">
+          <ErrorCard message={error} onRetry={tryAgain} headingLevel="h3" />
         </div>
       )}
 
       {config?.dev_login && (
         <form onSubmit={devSubmit} className="border-t border-line pt-4">
-          <label htmlFor="dev-email" className="block text-xs font-medium text-muted">
+          <label htmlFor="dev-email" className="block text-sm font-medium text-muted">
             Dev sign-in (fake mode only)
           </label>
-          <div className="mt-1 flex gap-2">
-            <input id="dev-email" name="email" type="email" required autoComplete="email"
-              className="w-full rounded-md border border-line bg-raised px-3 py-1.5 text-sm focus:border-accent focus:outline-2 focus:outline-accent/30" />
-            <button type="submit" className="shrink-0 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-              Sign in
-            </button>
+          <div className="mt-2 flex gap-2">
+            <input id="dev-email" name="email" type="email" required autoComplete="email" className={field} />
+            <button type="submit" className={`shrink-0 ${btn}`}>Sign in</button>
           </div>
         </form>
       )}

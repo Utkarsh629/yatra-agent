@@ -1,19 +1,24 @@
-import { MapPin } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { endsSession, getTrip, listTrips } from '../api.js'
+import { restoreFocus, trapTab } from '../focus.js'
+import { tripDetails } from '../tripText.js'
+import { focusRing, quietButton } from '../ui.js'
+import ErrorCard from './ErrorCard.jsx'
 
-const formatDate = (iso) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 
-// "My trips": a native <dialog> opened with showModal(). The browser keeps focus inside it,
-// closes it on Esc, makes the page behind inert, and puts focus back on the opener when it closes.
+// "My trips": a native <dialog> opened with showModal(). The browser keeps focus inside it, closes it on Esc and
+// makes the page behind inert. Focus goes back to the opener explicitly (restoreFocus), not left to the browser:
+// the dialog is unmounted on close, and on phones the opener is the header's Menu button.
 // The parent mounts it only while open, so each opening starts with fresh state and a fresh list
 // (a plan finished a moment ago is in it).
 export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized }) {
   const dialogRef = useRef(null)
   const [trips, setTrips] = useState(null) // null = loading
-  const [error, setError] = useState('')
+  const [error, setError] = useState(null) // { text, status } for ErrorCard
   const [attempt, setAttempt] = useState(0) // bumped by Retry
   const [opening, setOpening] = useState(null) // id of the trip being fetched
+  // Whatever had focus when the dialog mounted (My trips, or the Menu button), read once.
+  const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
 
   // No cleanup that calls close(): in development React runs effects twice, and close() would fire
   // onClose and unmount the dialog at once. Unmounting removes the element, which ends the modal.
@@ -21,6 +26,9 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
     const dialog = dialogRef.current
     if (!dialog.open) dialog.showModal()
   }, [])
+
+  // On unmount (closed by Esc, ✕ or opening a trip): back to the opener if it is still on the page.
+  useEffect(() => () => { restoreFocus(opener.current) }, [])
 
   // attempt is in the dependencies, so Retry fetches again.
   useEffect(() => {
@@ -30,14 +38,14 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
       .catch((err) => {
         if (cancelled) return
         if (endsSession(err)) onUnauthorized(err)
-        else setError(err.message)
+        else setError({ text: err.message, status: err.status })
       })
     return () => { cancelled = true }
   }, [token, attempt, onUnauthorized])
 
   function fail(err) {
     if (endsSession(err)) onUnauthorized(err)
-    else setError(err.message)
+    else setError({ text: err.message, status: err.status })
   }
 
   async function openTrip(id) {
@@ -53,33 +61,33 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
   let body
   if (error) {
     body = (
-      <div role="alert" className="space-y-2">
-        <p className="text-danger">{error}</p>
-        <button type="button" onClick={() => { setError(''); setTrips(null); setAttempt((n) => n + 1) }}
-          className="rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-          Retry
-        </button>
+      <div role="alert">
+        <ErrorCard message={error} headingLevel="h3"
+          onRetry={() => { setError(null); setTrips(null); setAttempt((n) => n + 1) }} />
       </div>
     )
   } else if (trips === null) {
     body = <p role="status" className="text-muted">Loading your trips…</p>
   } else if (trips.length === 0) {
-    body = <p className="text-muted">No saved trips yet. A plan is saved when it's finished.</p>
+    body = (
+      <>
+        <p>No saved trips yet.</p>
+        <p className="mt-1 text-sm text-muted">A plan is saved when it's finished.</p>
+      </>
+    )
   } else {
     body = (
       <ul className="divide-y divide-line">
         {trips.map((trip) => (
-          <li key={trip.id}>
+          <li key={trip.id} className="flex items-center justify-between gap-4 py-3">
+            <div className="min-w-0">
+              <p className="truncate font-heading text-lg leading-tight">{trip.destination}</p>
+              <p className="text-sm text-muted">{tripDetails(trip)}</p>
+            </div>
+            {/* The name says which trip, for a list of identical "Open" buttons. */}
             <button type="button" onClick={() => openTrip(trip.id)} disabled={opening !== null}
-              className="flex w-full items-baseline justify-between gap-3 rounded-sm px-2 py-3 text-left hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60">
-              <span className="flex items-baseline gap-2">
-                <MapPin aria-hidden="true" className="size-4 shrink-0 self-center text-marigold-strong" />
-                <span className="font-medium">{trip.destination}</span>
-                <span className="text-muted"> · {trip.days === 1 ? '1 day' : `${trip.days} days`}</span>
-              </span>
-              <span className="shrink-0 text-sm text-muted">
-                {opening === trip.id ? 'Opening…' : formatDate(trip.created_at)}
-              </span>
+              className={`${quietButton} shrink-0 disabled:cursor-wait disabled:opacity-60`}>
+              {opening === trip.id ? 'Opening…' : <>Open<span className="sr-only"> {trip.destination}</span></>}
             </button>
           </li>
         ))}
@@ -89,17 +97,19 @@ export default function TripsDialog({ token, onClose, onOpenTrip, onUnauthorized
 
   return (
     // onClose also fires on Esc, so React's `open` state stays in step with the browser.
+    // glass: blurred where supported, solid otherwise (and under reduced transparency).
     <dialog ref={dialogRef} onClose={onClose} aria-labelledby="trips-heading"
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-line bg-raised p-0 text-ink backdrop:bg-ink/40">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
-        <h2 id="trips-heading" className="text-xl font-semibold">My trips</h2>
+      onKeyDown={(event) => trapTab(event, [...dialogRef.current.querySelectorAll('button:not([disabled])')], document.activeElement)}
+      className="glass m-auto w-[calc(100%-2rem)] max-w-md rounded-[24px] p-0 text-text backdrop:bg-sky/70 backdrop:backdrop-blur-sm">
+      <div className="flex items-center justify-between gap-4 px-6 pt-6 pb-2">
+        <h2 id="trips-heading" className="text-[26px] leading-tight">My trips</h2>
         {/* close() fires the dialog's close event, which calls onClose: one path for ✕ and Esc */}
         <button type="button" onClick={() => dialogRef.current.close()} aria-label="Close"
-          className="rounded-md px-2 py-1 text-muted hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
+          className={`flex size-11 shrink-0 items-center justify-center rounded-full text-muted hover:bg-glass-solid hover:text-text ${focusRing}`}>
           <span aria-hidden="true">✕</span>
         </button>
       </div>
-      <div className="max-h-[70dvh] overflow-y-auto px-4 py-3">{body}</div>
+      <div className="max-h-[70dvh] overflow-y-auto px-6 pb-6">{body}</div>
     </dialog>
   )
 }

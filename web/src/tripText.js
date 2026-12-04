@@ -27,3 +27,11 @@ export function dayKind(index, count) {
 export function assumptionsWithoutLastDay(assumptions, lastDayText) {
   return lastDayText ? assumptions.filter((a) => a !== lastDayText) : assumptions
 }
+
+const formatDate = (iso) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+
+// A saved trip's line in My trips: "4 days · 4 people · 2 Dec 2026". people only when the server sent it (older API).
+export function tripDetails(trip) {
+  const people = trip.people && `${trip.people} ${trip.people === 1 ? 'person' : 'people'}`
+  return [plural(trip.days, 'day'), people, formatDate(trip.created_at)].filter(Boolean).join(' · ')
+}

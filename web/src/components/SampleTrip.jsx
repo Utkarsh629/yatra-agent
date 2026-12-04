@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { quietButton } from '../ui.js'
+import { ThemeToggle } from './Header.jsx'
 import TripPanel from './TripPanel.jsx'
 
 // The no-login sample: a real plan exported by scripts/export_sample.py into public/, served as a
 // static file by Vite or Vercel. No API call, so it works even while the backend sleeps.
-export default function SampleTrip({ onBack }) {
+// A top bar like the signed-in header (wordmark, theme toggle, Sign in back to the landing), then the plan.
+export default function SampleTrip({ theme, onToggleTheme, onBack }) {
   const [sample, setSample] = useState(null)
   const [status, setStatus] = useState('loading') // loading | ready | missing
   const headingRef = useRef(null)
@@ -30,28 +33,30 @@ export default function SampleTrip({ onBack }) {
     { day: 'numeric', month: 'short', year: 'numeric' })
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onBack}
-          className="rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-          <span aria-hidden="true">← </span>Back
-        </button>
-        <button type="button" onClick={onBack}
-          className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-surface hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-          Sign in to plan your own
-        </button>
-      </div>
-
-      {status === 'loading' && <p role="status" className="text-muted">Loading the sample trip…</p>}
-      {status === 'missing' && <p role="status" className="text-muted">The sample trip isn't available yet.</p>}
-      {status === 'ready' && (
-        <>
-          <p className="rounded-md bg-marigold-soft px-3 py-2 text-sm text-ink">
-            Sample trip: a real plan Yatra made on {exported}. Prices are estimates.
+    <>
+      <header className="glass sticky top-0 z-10 border-x-0! border-t-0!">
+        <div className="mx-auto flex max-w-[912px] items-center gap-2 px-4 py-2">
+          <p className="mr-auto font-heading text-[30px] leading-none">
+            <span aria-hidden="true"><span lang="hi" className="text-accent-text">या</span>tra</span>
+            <span className="sr-only">Yatra</span>
           </p>
-          <TripPanel plan={sample.plan} headingRef={headingRef} />
-        </>
-      )}
-    </div>
+          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+          <button type="button" onClick={onBack} className={quietButton}>Sign in</button>
+        </div>
+      </header>
+      <main className="mx-auto max-w-[912px] space-y-6 px-4 pt-6 pb-16">
+        {status === 'loading' && <p role="status" className="glass rounded-2xl px-4 py-3 text-muted">Loading the sample trip…</p>}
+        {status === 'missing' && <p role="status" className="glass rounded-2xl px-4 py-3 text-muted">The sample trip isn't available yet.</p>}
+        {status === 'ready' && (
+          <>
+            <div className="glass rounded-2xl px-4 py-3">
+              <p className="font-medium">This is a sample plan. Sign in to plan your own.</p>
+              <p className="mt-1 text-sm text-muted">A real plan Yatra made on {exported}. Prices are estimates.</p>
+            </div>
+            <TripPanel plan={sample.plan} headingRef={headingRef} />
+          </>
+        )}
+      </main>
+    </>
   )
 }

@@ -132,8 +132,11 @@ def fake_google(monkeypatch):
 @pytest.fixture
 def neon_user():
     """Integration tests only: make_user() creates a test user on Neon and returns (store, user).
-    Afterwards every row the test users own is deleted (trips and usage first: they reference users).
-    Emails end in @yatra-test.invalid (.invalid is a reserved TLD), so they can't be anyone's."""
+    Afterwards every row the test users own is deleted (trips and usage first: they reference users), matched by
+    id or email: a test may sign in again with another Google sub, which makes a second user with the same email.
+    Emails end in @yatra-test.invalid (.invalid is a reserved TLD), so they can't be anyone's.
+    A killed run (SIGTERM/SIGKILL) never reaches `finally`, so the start also sweeps test users older than an
+    hour: an earlier run's leftovers, never a run going on right now."""
     import uuid
 
     from psycopg_pool import ConnectionPool
@@ -142,8 +145,17 @@ def neon_user():
     from yatra.config import require
     from yatra.graph.build import CONNECTION_KWARGS
 
+    def delete_users(conn, where: str, args: tuple) -> None:
+        ids = [row["id"] for row in conn.execute(f"SELECT id FROM users WHERE {where}", args)]  # the pool uses dict rows
+        conn.execute("DELETE FROM trips WHERE user_id = ANY(%s)", (ids,))  # "= ANY(%s)": a Python list as a SQL array
+        conn.execute("DELETE FROM usage WHERE user_id = ANY(%s)", (ids,))
+        conn.execute("DELETE FROM users WHERE id = ANY(%s)", (ids,))
+
+    test_email = "%@yatra-test.invalid"
     with ConnectionPool(require("DATABASE_URL"), kwargs=CONNECTION_KWARGS, min_size=1, max_size=1) as pool:
         store, made = PostgresUsers(pool), []
+        with pool.connection() as conn:
+            delete_users(conn, "email LIKE %s AND created_at < now() - interval '1 hour'", (test_email,))
 
         def make_user(name: str = "tester"):
             tag = uuid.uuid4().hex[:8]
@@ -154,10 +166,7 @@ def neon_user():
         try:
             yield store, make_user
         finally:
-            ids, emails = [u.id for u in made], [u.email for u in made]
-            with pool.connection() as conn:  # "= ANY(%s)": psycopg sends the Python list as a SQL array
-                conn.execute("DELETE FROM trips WHERE user_id = ANY(%s)", (ids,))
-                conn.execute("DELETE FROM usage WHERE user_id = ANY(%s)", (ids,))
-                conn.execute("DELETE FROM users WHERE id = ANY(%s)", (ids,))
-                conn.execute("DELETE FROM allowed_emails WHERE email LIKE %s", ("%@yatra-test.invalid",))
-                conn.execute("DELETE FROM access_requests WHERE email LIKE %s", ("%@yatra-test.invalid",))
+            with pool.connection() as conn:
+                delete_users(conn, "id = ANY(%s) OR email = ANY(%s)", ([u.id for u in made], [u.email for u in made]))
+                conn.execute("DELETE FROM allowed_emails WHERE email LIKE %s", (test_email,))
+                conn.execute("DELETE FROM access_requests WHERE email LIKE %s", (test_email,))

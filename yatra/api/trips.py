@@ -52,11 +52,12 @@ class PostgresTrips:
             logger.warning("Trip not saved: thread %s belongs to another user, not %s", thread_id, user_id)
 
     def list(self, user_id: int) -> list[dict]:
-        """Newest first: id, destination, days, created_at (read out of the JSON, no extra columns)."""
+        """Newest first: id, destination, days, people, created_at (read out of the JSON, no extra columns)."""
         with self.pool.connection() as conn:
             return conn.execute(
                 """SELECT id, itinerary->>'destination' AS destination,
-                          jsonb_array_length(itinerary->'days') AS days, created_at
+                          jsonb_array_length(itinerary->'days') AS days,
+                          (itinerary->'cost'->>'people')::int AS people, created_at
                    FROM trips WHERE user_id = %s ORDER BY created_at DESC LIMIT %s""",
                 (user_id, LIST_LIMIT),
             ).fetchall()
@@ -96,7 +97,7 @@ class MemoryTrips:
         rows = sorted((r for r in self.rows.values() if r["user_id"] == user_id),
                       key=lambda r: r["created_at"], reverse=True)[:LIST_LIMIT]
         return [{"id": r["id"], "destination": r["itinerary"]["destination"], "days": len(r["itinerary"]["days"]),
-                 "created_at": r["created_at"]} for r in rows]
+                 "people": r["itinerary"]["cost"]["people"], "created_at": r["created_at"]} for r in rows]
 
     def get(self, user_id: int, trip_id: uuid.UUID) -> dict | None:
         for r in self.rows.values():

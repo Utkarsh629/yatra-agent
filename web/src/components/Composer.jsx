@@ -4,7 +4,8 @@ const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 
 // The message box. Enter sends; Shift+Enter adds a new line.
 // large: Welcome's version, with a "Plan it" button and one input row. Same look and logic otherwise.
-export default function Composer({ value, onChange, onSend, disabled, inputRef, large = false }) {
+// className: placement from the parent (ChatPanel's grid).
+export default function Composer({ value, onChange, onSend, disabled, inputRef, large = false, className = '' }) {
   function handleKeyDown(event) {
     // isComposing: the user is still choosing a character in an input method (e.g. Hindi
     // transliteration); Enter there confirms the character and must not send.
@@ -17,7 +18,8 @@ export default function Composer({ value, onChange, onSend, disabled, inputRef, 
   // A glass bar: the input row, then the privacy note as its footer. The chat's sits at the bottom of its column,
   // the same width as the cards above it.
   const look = {
-    form: `glass rounded-2xl p-1.5 has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-accent ${large ? '' : 'sticky bottom-4'}`,
+    // The chat's stays reachable: pinned 16px above the bottom, or above an iPhone's home indicator (safe area).
+    form: `glass rounded-2xl p-1.5 has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-accent ${large ? '' : 'sticky bottom-[max(1rem,env(safe-area-inset-bottom))] z-10'} ${className}`,
     row: 'flex items-end gap-2',
     input: 'block max-h-48 min-h-11 w-full resize-none bg-transparent px-3 py-2.5 text-base text-text field-sizing-content placeholder:text-muted focus:outline-none',
     // Disabled: only the btn fill fades (60% light, 40% dark); the text keeps its colour.
