@@ -144,6 +144,7 @@ class PatientTransport(httpx.HTTPTransport):
 
     clock = staticmethod(time.monotonic)
     sleep = staticmethod(time.sleep)
+    waited_s = 0.0  # every 429 sleep in this process; the eval runner resets it per case (rate_limit_wait_s)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         start, retries = self.clock(), 0
@@ -163,6 +164,7 @@ class PatientTransport(httpx.HTTPTransport):
             logger.warning("Groq per-minute limit (429): waiting %.0fs, retry %d/%d", wait, retries, PATIENT_RETRIES)
             response.close()
             self.sleep(wait)
+            PatientTransport.waited_s += wait  # on the class: one total across the cached client's transports
 
 
 def retry_after_header_s(response: httpx.Response) -> float:
@@ -260,6 +262,9 @@ def structured(provider: str, model: BaseChatModel, schema: type[BaseModel]) -> 
     def with_limit(max_tokens: int) -> Runnable:
         # model_copy keeps the shared HTTP client; ChatGroq reads these two fields on every request.
         limited = model.model_copy(update={"max_tokens": max_tokens, "reasoning_effort": GROQ_STRUCTURED_REASONING})
+        # model_copy also copies LangChain's memoised serialization (the cached_property _serialized) once the base
+        # model has run (the agents' tool loop), so the LLM cache key kept the base settings: rebuild it from these.
+        limited.__dict__.pop("_serialized", None)
         return limited.with_structured_output(schema, method="json_schema", strict=True)
 
     normal, roomy = with_limit(GROQ_STRUCTURED_MAX_TOKENS), with_limit(GROQ_STRUCTURED_RETRY_MAX_TOKENS)
@@ -272,6 +277,7 @@ def structured(provider: str, model: BaseChatModel, schema: type[BaseModel]) -> 
                 raise
             logger.warning("%s answer cut off at %d tokens; retrying once with %d", schema.__name__,
                            GROQ_STRUCTURED_MAX_TOKENS, GROQ_STRUCTURED_RETRY_MAX_TOKENS)
+            log_retry(error)
             return roomy.invoke(messages, config)
 
     return RunnableLambda(invoke, name=f"{schema.__name__} (groq structured)")
@@ -311,6 +317,7 @@ def invoke_with_feedback(runnable: Runnable, messages: list, attempts: int, conf
             if attempt == attempts or not is_bad_generation(error) or is_truncated(error):
                 raise
             # LangChain's parse error quotes the whole completion before "Got:"; keep just the reason.
+            log_retry(error)
             reason = str(error).split(". Got: ", 1)[-1][:RETRY_ERROR_CHARS]
             messages = [*messages, HumanMessage(f"Your last answer could not be used: {reason}\nAnswer again, fixing that.")]
     raise AssertionError("unreachable: attempts >= 1")
@@ -360,12 +367,30 @@ def query_text(query: str) -> str:
 FIX_SKIPPED = "planner_fix failed; finalizing with the current plan"
 REVIEW_SKIPPED = "Sense review failed; continuing without it"
 PROVIDER_FALLBACK = "Agent run on {provider} failed; restarting on the next provider"
+# An unusable model answer the app worked around: also degraded in an eval, whatever the error type.
+INTAKE_KEPT_PREVIOUS = "Intake output unusable; keeping the previous request"
+FINAL_UNUSABLE = "Agent final answer unusable after retries: {schema}"
+# Not a degradation: a retry of an unusable answer (feedback or a higher token limit). Evals count them.
+BAD_GENERATION_RETRY = "Unusable answer; retrying"
+
+
+def error_detail(error: BaseException) -> str:
+    """One line for the log. A Groq bad generation gives its own message, whose end names the JSON path that
+    failed ("jsonschema: '/pace' does not validate ..."); str(error) would bury it after the request echo."""
+    body = getattr(error, "body", None)
+    inner = body.get("error", body) if isinstance(body, dict) else None
+    if is_bad_generation(error) and isinstance(inner, dict) and inner.get("message"):
+        return f"{inner.get('code')}: {' '.join(str(inner['message']).split())}"[:400]
+    lines = str(error).splitlines()
+    return lines[0][:200] if lines else ""
+
+
+def log_retry(error: BaseException) -> None:
+    logger.warning("%s (%s: %s)", BAD_GENERATION_RETRY, type(error).__name__, error_detail(error))
 
 
 def log_failure(logger: logging.Logger, message: str, error: BaseException) -> None:
     """One warning line for a handled failure; the traceback only at DEBUG. Provider errors
     (e.g. Gemini 429s) run to many lines, so only the first line of the error is kept."""
-    lines = str(error).splitlines()
-    first_line = lines[0][:200] if lines else ""
-    logger.warning("%s (%s: %s)", message, type(error).__name__, first_line)
+    logger.warning("%s (%s: %s)", message, type(error).__name__, error_detail(error))
     logger.debug("Traceback for: %s", message, exc_info=error)

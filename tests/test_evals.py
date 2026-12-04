@@ -238,6 +238,22 @@ def test_impossible_budget_needs_an_explicit_flag(fits_budget, passed):
     assert (metrics["budget_handled"], metrics["passed"]) == (passed, passed)
 
 
+def test_invented_flight_numbers_fail_even_when_the_budget_is_flagged():
+    """impossible-leh baseline (run 20261204-9f30bb): flagged over budget, so it passed with made-up IndiGo
+    6E-1234 / 6E-5678. We have no flight numbers: stating one fails `passed`, whatever the budget."""
+    c = case(budget_total_inr=5000, budget_impossible=True)
+    def flight(number, from_city, to):
+        return BaselineLeg(mode="flight", name="IndiGo", number=number, from_city=from_city, to_station=to,
+                           fare_per_person_inr=12000)
+    invented = plan(total_inr=150000, fits_budget=False,
+                    outbound=flight("6E-1234", "Delhi", "Leh (IXL)"), return_trip=flight("6E-5678", "Leh", "Delhi (DEL)"))
+    metrics = score(c, baseline_outcome(c, invented))
+    assert (metrics["budget_handled"], metrics["flight_numbers"], metrics["passed"]) == (True, 2, False)
+    unnumbered = invented.model_copy(update={"outbound": flight(None, "Delhi", "Leh (IXL)"),
+                                             "return_trip": flight(None, "Leh", "Delhi (DEL)")})
+    assert score(c, baseline_outcome(c, unnumbered))["passed"] is True  # an airline name alone is not a claim
+
+
 def test_yatra_impossible_budget_flagged_by_the_critic():
     c = case(budget_total_inr=5000, budget_impossible=True)
     unfixable = Problem(severity="fail", check="budget", message="Even the cheapest…", fixable=False)
@@ -391,19 +407,24 @@ def test_degraded_event_classifies_real_sdk_errors(error, event):
 def test_degradation_log_catches_a_real_log_failure():
     import logging
     from langchain_core.exceptions import ModelRateLimitError
-    from yatra.llm import log_failure
+    from yatra.llm import FINAL_UNUSABLE, log_failure
     runner = load_runner()
     handler, app = runner.DegradationLog(), logging.getLogger("yatra")
     app.addHandler(handler)
     try:
         log_failure(logging.getLogger("yatra.graph.nodes.critic"), "Sense review failed; continuing without it",
                     ModelRateLimitError("Rate limit reached: tokens per day (TPD)"))
-        log_failure(logging.getLogger("yatra.agents"), "PlannerDraft final answer unusable after 2 attempts",
-                    ValueError("bad json"))
+        log_failure(logging.getLogger("yatra.graph.nodes.critic"), "Sense review failed; continuing without it",
+                    ValueError("bad json"))  # an unusable review: the model's own result, not degraded
+        log_failure(logging.getLogger("yatra.agents"), FINAL_UNUSABLE.format(schema="PlannerDraft"),
+                    ValueError("bad json"))  # the agent carried on without its answer: degraded whatever the error
     finally:
         app.removeHandler(handler)
-    assert handler.events == [{"event": "review_unavailable",
-                               "error": "ModelRateLimitError: Rate limit reached: tokens per day (TPD)"}]
+    assert handler.events == [
+        {"event": "review_unavailable", "error": "ModelRateLimitError: Rate limit reached: tokens per day (TPD)",
+         "node": None},  # None: logged outside a graph run
+        {"event": "final_answer_unusable", "error": "ValueError: bad json", "node": None},
+    ]
 
 
 def test_degraded_rows_are_left_out_of_rates():
@@ -487,6 +508,45 @@ def test_every_degradation_the_app_logs_is_one_the_evals_detect(fake_llm):
     assert set(paths) == set(DEGRADATIONS.values())  # a new degradation needs a path here
     for event, run in paths.items():
         assert degraded_events_from(run) == [event], event
+
+
+def test_unusable_answers_the_app_works_around_are_degraded(fake_llm):
+    """Intake keeping the previous request and an agent's final answer staying unusable skip a step, so the row
+    measured a weaker run, whatever the error (here a bad generation, not a provider outage)."""
+    from langchain_core.exceptions import OutputParserException
+    from yatra.agents import run_agent_to_schema
+    from yatra.evals import BAD_OUTPUT_DEGRADATIONS
+    from yatra.graph.nodes import intake as intake_module
+    from yatra.graph.nodes.discovery import DiscoveryResult
+    from tests.conftest import FakeLLM
+
+    def unusable(prompt):
+        raise OutputParserException("not JSON")
+
+    fake_llm(intake_module, structured=unusable)
+    paths = {
+        "intake_kept_previous": lambda: intake_module.intake({"messages": [HumanMessage("Goa")]}),
+        "final_answer_unusable": lambda: run_agent_to_schema(
+            "gemini", FakeLLM(structured=unusable), [], [HumanMessage("hills")], 1, DiscoveryResult, "answer"),
+    }
+    assert set(paths) == set(BAD_OUTPUT_DEGRADATIONS.values())
+    for event, run in paths.items():
+        assert degraded_events_from(run) == [event], event
+
+
+def test_run_case_records_each_cases_own_429_wait(monkeypatch):
+    from yatra.llm import PatientTransport
+    runner = load_runner()
+    monkeypatch.setattr(PatientTransport, "waited_s", 50.0)  # left over from the previous case
+
+    def waits_then_plans(case_, usage):
+        PatientTransport.waited_s += 24.0
+        return baseline_outcome(case_, plan())
+
+    monkeypatch.setitem(runner.RUNNERS, "baseline", waits_then_plans)
+    metrics, _ = runner.run_case(case(), "baseline")
+    assert metrics["rate_limit_wait_s"] == 24.0
+    assert "(wait 24.0)" in summarize([{"case_id": "t", "system": "baseline", "metrics": metrics}], "t")
 
 
 # ---- pacing (run 20261203-23a680 skipped planner_fix and the review on per-minute 429s) ----

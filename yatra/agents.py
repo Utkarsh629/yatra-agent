@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolCal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
-from yatra.llm import FALLBACK_ERRORS, PROVIDER_FALLBACK, invoke_with_feedback, is_bad_generation, log_failure, structured
+from yatra.llm import FALLBACK_ERRORS, FINAL_UNUSABLE, PROVIDER_FALLBACK, invoke_with_feedback, is_bad_generation, log_failure, structured
 from yatra.progress import report
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ def run_agent_to_schema[S: BaseModel](
         if not is_bad_generation(error):
             raise  # rate limits etc. reach run_with_fallback, which restarts on the next provider
         # The error's first line is logged; LOG_LEVEL=DEBUG shows the full provider text to diagnose it.
-        log_failure(logger, f"{schema.__name__} final answer unusable after {FINAL_ATTEMPTS} attempts", error)
+        log_failure(logger, FINAL_UNUSABLE.format(schema=schema.__name__), error)
         return conversation, None
 
 

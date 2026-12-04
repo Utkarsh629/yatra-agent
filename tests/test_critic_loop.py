@@ -52,7 +52,8 @@ def never_called(prompt):
     ([warn("budget", "w")], 0, "final"),  # warnings never retry
     ([fail("pace", "f")], 0, "fix"),
     ([fail("pace", "f")], MAX_FIX_ATTEMPTS, "final"),  # retries used up
-    ([fail("pace", "f"), fail("budget", "too poor", fixable=False)], 0, "final"),  # unfixable wins
+    ([fail("pace", "f"), fail("budget", "too poor", fixable=False)], 0, "fix"),  # still fix what a change can fix
+    ([fail("budget", "too poor", fixable=False)], 0, "final"),  # nothing a fix can change
 ])
 def test_after_critic(critique, attempts, route):
     assert after_critic({"critique": critique, "attempts": attempts}) == route
@@ -237,13 +238,21 @@ def test_graph_fixes_an_invalid_id_from_the_saved_options(fake_llm):
     assert "Please check" not in replies[0].content
 
 
-def test_graph_skips_retries_for_an_impossible_budget(fake_llm):
-    poor = TRIP.model_copy(update={"budget_total_inr": 5_000})
-    state, calls = run_graph(fake_llm, poor, [draft()])
-    assert len(calls) == 1  # no fix call: no plan change can fix the budget
+def test_graph_fixes_a_repeat_under_an_impossible_budget(fake_llm):
+    """impossible-leh (eval run 20261204-9f30bb): the unfixable budget used to skip the fix loop, so a repeat
+    stayed in the plan shown under "If you can stretch the budget"."""
+    poor = TRIP.model_copy(update={"budget_total_inr": 5_000, "days": 3})
+    varied = draft(days=3)
+    for day, title in zip(varied.days, ("Mall Road walk", "Jakhoo temple visit", "Christ Church visit")):
+        day.activities[0].title = title
+    state, calls = run_graph(fake_llm, poor, [draft(days=3), varied])
+    assert len(calls) == 2  # the draft, then one fix
+    assert "too poor" not in calls[1][-1].content and "over the budget" not in calls[1][-1].content  # budget isn't sent
+    assert "Mall Road" in calls[1][-1].content  # the repeat is
     reply = state["messages"][-1].content
-    assert reply.startswith("This trip can't fit your budget.")
+    assert reply.startswith("This trip can't fit your budget.")  # push-back still first
     assert "over the budget of ₹5,000" in reply
+    assert not [p for p in state["best_critique"] if p.check == "repeat"]
 
 
 @pytest.mark.parametrize("answering, noted", [("gemini", False), ("gemini-lite", True)])

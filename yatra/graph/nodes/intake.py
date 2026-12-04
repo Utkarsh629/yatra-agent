@@ -8,7 +8,7 @@ from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 
 from yatra.graph.state import TripState
 from yatra.language import reply_language
-from yatra.llm import get_structured, invoke_with_feedback, is_bad_generation
+from yatra.llm import INTAKE_KEPT_PREVIOUS, get_structured, invoke_with_feedback, is_bad_generation, log_failure
 from yatra.models import TripRequest
 
 logger = logging.getLogger(__name__)
@@ -109,6 +109,6 @@ def intake(state: TripState) -> dict:
         if not is_bad_generation(error):
             raise  # a real failure (bad key, every provider down) should surface
         # Keep what we knew rather than crash the chat; the Router will ask for anything missing.
-        logger.warning("Intake output unusable after %d attempts; keeping previous request", MAX_ATTEMPTS)
+        log_failure(logger, INTAKE_KEPT_PREVIOUS, error)
         request = None
     return {"request": with_days_backstop(request or previous, previous, state["messages"]), "language": language}

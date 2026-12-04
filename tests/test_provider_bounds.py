@@ -31,6 +31,13 @@ GEMINI_OK = {"candidates": [{"content": {"role": "model", "parts": [{"text": "fr
 GROQ_TRUNCATED = {"error": {"message": "Failed to generate JSON. Please adjust your prompt. See 'failed_generation' for "
                                        "more details.", "type": "invalid_request_error", "code": "json_validate_failed",
                             "failed_generation": "max completion tokens reached before generating a valid document"}}
+# A schema mismatch (not a cut-off). The message shape is illustrative: what matters is that Groq's own message
+# (with the failing JSON path) reaches the eval row, which str(error) cuts off after the request echo.
+GROQ_SCHEMA_MISMATCH = {"error": {"message": "Generated JSON does not match the expected schema. Please adjust your prompt. "
+                                             "See 'failed_generation' for more details. Error: jsonschema: '/city' does "
+                                             "not validate: expected string, but got number",
+                                  "type": "invalid_request_error", "code": "json_validate_failed",
+                                  "failed_generation": '{"city": 7}'}}
 GROQ_JSON_OK = {"id": "x", "object": "chat.completion", "created": 0, "model": "openai/gpt-oss-120b",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": '{"city":"Leh"}'}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
@@ -78,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
         status, message, headers = ERRORS.get(behaviour, (200, "", {}))
         if behaviour == "groq-truncated":
             status, body = 400, GROQ_TRUNCATED
+        elif behaviour == "groq-schema-mismatch":
+            status, body = 400, GROQ_SCHEMA_MISMATCH
         elif behaviour == "groq-json":
             body = GROQ_JSON_OK
         elif behaviour == "groq-review":  # an empty sense review: {"findings": []}
@@ -226,6 +235,59 @@ def test_cut_off_answer_is_not_a_provider_fallback_error(providers):
     assert providers.hits == ["groq", "groq"]
 
 
+@pytest.mark.parametrize("first, detail", [
+    ("groq-schema-mismatch", "'/city' does not validate"),  # feedback retry
+    ("groq-truncated", "Failed to generate JSON"),  # cut off: retried with the higher limit
+])
+def test_eval_row_records_a_retried_bad_generation_with_node_and_path(providers, first, detail):
+    """Groq 400s in run 20261204-9f30bb were retried and invisible in the rows: the runner's log handler now
+    records each retry with the graph node it ran in and Groq's own message (the JSON path for a mismatch)."""
+    import logging
+    from langgraph.graph import StateGraph
+    from typing_extensions import TypedDict
+    from tests.test_evals import load_runner
+
+    class State(TypedDict, total=False):
+        city: str
+
+    def intake(state):
+        return {"city": invoke_with_feedback(get_structured("lite", Answer), ["Where?"], 2).city}
+
+    graph = StateGraph(State)
+    graph.add_node("intake", intake)
+    graph.set_entry_point("intake")
+    providers.behaviour["groq"] = [first, "groq-json"]
+    handler, app = load_runner().DegradationLog(), logging.getLogger("yatra")
+    app.addHandler(handler)
+    try:
+        assert graph.compile().invoke({}) == {"city": "Leh"}
+    finally:
+        app.removeHandler(handler)
+    assert handler.events == []  # the retry worked: not degraded
+    [retry] = handler.retries
+    assert retry["node"] == "intake"
+    assert retry["error"].startswith("BadRequestError: json_validate_failed: ") and detail in retry["error"]
+
+
+def test_structured_cache_key_has_the_settings_sent_after_the_tool_loop(providers, monkeypatch, tmp_path):
+    """Run 20261204-9f30bb: the agents use the base model first (the tool loop), and model_copy kept its memoised
+    serialization, so the structured answer was cached under the base settings (no max_tokens, default reasoning)."""
+    from yatra.llm_cache import SQLiteChatCache
+    cache = SQLiteChatCache(str(tmp_path / "cache.db"))
+    monkeypatch.setattr(llm_module, "_response_cache", lambda: cache)
+    monkeypatch.setenv("LLM_CACHE", "true")
+    providers.behaviour["groq"] = ["groq-json", "groq-json"]
+    model = get_models("flash")["groq"]
+    model.invoke("tool-loop turn")
+    assert structured("groq", model, Answer).invoke("final answer") == Answer(city="Leh")
+    keys = [json.loads(llm.split("---")[0])["kwargs"]
+            for (llm,) in cache.conn.execute("SELECT llm FROM llm_cache ORDER BY rowid")]
+    sent = providers.bodies[1]
+    assert "max_tokens" not in keys[0]  # the base model's call
+    assert (keys[1].get("max_tokens"), keys[1].get("reasoning_effort")) == (sent["max_tokens"], sent["reasoning_effort"]) \
+        == (GROQ_STRUCTURED_MAX_TOKENS, "low")
+
+
 def test_other_bad_requests_are_not_retried_with_a_higher_limit(providers):
     providers.behaviour["groq"] = ["429-day"]  # any non-truncation error passes straight through
     with pytest.raises(FALLBACK_ERRORS):
@@ -249,6 +311,7 @@ def patient_clock(providers, monkeypatch) -> list[float]:
         now[0] += seconds
 
     monkeypatch.setattr(llm_module.PatientTransport, "sleep", staticmethod(sleep))
+    monkeypatch.setattr(llm_module.PatientTransport, "waited_s", 0.0)
     return waits
 
 
@@ -273,6 +336,7 @@ def test_patient_mode_rides_out_three_per_minute_429s_with_no_degraded_event(pro
     assert problems == []  # the review ran (a skipped one returns a "sense check was unavailable" warning)
     assert degradations.events == []
     assert patient_clock == [12.0, 12.0, 12.0] and providers.hits_on("groq") == 4
+    assert llm_module.PatientTransport.waited_s == 36.0  # the eval row's rate_limit_wait_s
     assert [r.getMessage() for r in caplog.records if "waiting" in r.getMessage()] == [
         f"Groq per-minute limit (429): waiting 12s, retry {n}/5" for n in (1, 2, 3)]  # each wait is logged
 

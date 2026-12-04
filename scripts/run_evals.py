@@ -21,6 +21,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -32,7 +33,7 @@ from yatra.evals import (
 )
 from yatra.events import to_events
 from yatra.graph.build import CHECKPOINT_SERDE, build_graph
-from yatra.llm import DAILY_QUOTA, PROVIDERS, get_structured, invoke_with_feedback
+from yatra.llm import BAD_GENERATION_RETRY, DAILY_QUOTA, PROVIDERS, PatientTransport, get_structured, invoke_with_feedback
 
 RATE_LIMIT_RETRIES = 3
 DEFAULT_WAIT_S = 60.0  # when the error has no retry-after header
@@ -103,19 +104,31 @@ def with_rate_limit_retries(run):
             time.sleep(wait)
 
 
+def current_node() -> str | None:
+    """The graph node running now (LangGraph puts it in the run's config metadata); None outside a graph run."""
+    try:
+        return get_config().get("metadata", {}).get("langgraph_node")
+    except RuntimeError:
+        return None
+
+
 class DegradationLog(logging.Handler):
-    """Collects the app's "carried on without a step" warnings while one case runs (see evals.DEGRADATIONS).
-    log_failure() logs them as ("%s (%s: %s)", message, error type, first line of the error)."""
+    """Collects the app's "carried on without a step" warnings while one case runs (see evals.DEGRADATIONS),
+    and its retries of unusable answers (llm.BAD_GENERATION_RETRY). log_failure() and log_retry() log them as
+    ("%s (%s: %s)", message, error type, error detail). emit runs in the logging call's context: current_node works."""
 
     def __init__(self) -> None:
         super().__init__(logging.WARNING)
         self.events: list[dict] = []
+        self.retries: list[dict] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         if isinstance(record.args, tuple) and len(record.args) == 3:
-            event = degraded_event(*(str(a) for a in record.args))
-            if event:
-                self.events.append(event)
+            message, error_type, detail = (str(a) for a in record.args)
+            if message == BAD_GENERATION_RETRY:
+                self.retries.append({"node": current_node(), "error": f"{error_type}: {detail}"[:400]})
+            elif event := degraded_event(message, error_type, detail):
+                self.events.append({**event, "node": current_node()})
 
 
 def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
@@ -158,8 +171,10 @@ def run_yatra(case: Case, usage: UsageMetadataCallbackHandler):
             values = graph.get_state(config).values
     finally:
         app_logger.removeHandler(degradations)
-    return yatra_outcome(values, routes[0], reached_planner, critic_attempts, applied_fixes, degradations.events,
-                         routes)
+    outcome = yatra_outcome(values, routes[0], reached_planner, critic_attempts, applied_fixes, degradations.events,
+                            routes)
+    outcome.extra |= {"bad_generation_retries": len(degradations.retries), "bad_generations": degradations.retries}
+    return outcome
 
 
 def run_baseline(case: Case, usage: UsageMetadataCallbackHandler):
@@ -274,6 +289,7 @@ def run_case(case: Case, system: str) -> tuple[dict, str | None]:
     def attempt():
         usage = UsageMetadataCallbackHandler()  # per attempt: a retry replays cached calls, counted once
         start = time.perf_counter()
+        PatientTransport.waited_s = 0.0  # this attempt's 429 waits only
         outcome = RUNNERS[system](case, usage)
         return outcome, usage, time.perf_counter() - start
 
@@ -286,6 +302,7 @@ def run_case(case: Case, system: str) -> tuple[dict, str | None]:
         return {"error": f"{type(error).__name__}: {lines[0][:300] if lines else ''}", "passed": False}, None
     tokens = usage.usage_metadata.values()
     metrics = {**score(case, outcome), "latency_s": round(latency, 2), "error": None,
+               "rate_limit_wait_s": round(PatientTransport.waited_s, 1),  # part of latency_s spent in patient 429 waits
                "tokens_in": sum(t["input_tokens"] for t in tokens), "tokens_out": sum(t["output_tokens"] for t in tokens),
                # Part of tokens_in served from the provider's prompt cache (Groq: prompt_tokens_details.cached_tokens).
                "tokens_cached": sum(t.get("input_token_details", {}).get("cache_read") or 0 for t in tokens)}

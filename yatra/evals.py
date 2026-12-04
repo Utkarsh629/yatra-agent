@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from yatra.critic import Problem, check_repeats
 from yatra.itinerary import DayPlan, Itinerary, TripCost
 from yatra.language import off_language
-from yatra.llm import FIX_SKIPPED, PROVIDER_FALLBACK, REVIEW_SKIPPED
+from yatra.llm import FINAL_UNUSABLE, FIX_SKIPPED, INTAKE_KEPT_PREVIOUS, PROVIDER_FALLBACK, REVIEW_SKIPPED
 from yatra.models import TripRequest, destinations_by_name
 from yatra.tools.transport import Mode, TransportOption, run_search
 
@@ -157,6 +157,11 @@ DEGRADATIONS = {
     REVIEW_SKIPPED: "review_unavailable",
     PROVIDER_FALLBACK: "provider_fallback",  # the run restarted on another provider: models mixed in one case
 }
+# The app carried on without a model answer it could use. Degraded whatever the error: the step was skipped.
+BAD_OUTPUT_DEGRADATIONS = {
+    INTAKE_KEPT_PREVIOUS: "intake_kept_previous",
+    FINAL_UNUSABLE: "final_answer_unusable",
+}
 # Provider unavailable (rate limit, 5xx, connection, timeout): LangChain's types and the provider SDKs'.
 PROVIDER_ERRORS = {
     "ModelRateLimitError", "ModelAPIError", "ModelConnectionError", "ModelTimeoutError", "RateLimitError",
@@ -173,13 +178,17 @@ REQUEST_TOO_LARGE = re.compile(r"Error code: 413\b|Request too large", re.I)
 
 
 def degraded_event(message: str, error_type: str, error_text: str) -> dict | None:
-    """A degradation from one log_failure() warning, or None. Only provider errors count: an unusable model
-    reply is the model's own result and is scored as it is."""
-    # The text before any {placeholder}: PROVIDER_FALLBACK names the provider.
-    event = next((name for template, name in DEGRADATIONS.items() if message.startswith(template.split("{")[0])), None)
+    """A degradation from one log_failure() warning, or None. For DEGRADATIONS only provider errors count (an
+    unusable fix or review is the model's own result, scored as it is); BAD_OUTPUT_DEGRADATIONS always count."""
+    def match(templates: dict[str, str]) -> str | None:  # the text before any {placeholder}: it names a provider/schema
+        return next((name for template, name in templates.items() if message.startswith(template.split("{")[0])), None)
+
+    error = f"{error_type}: {error_text}"[:400]
+    if bad_output := match(BAD_OUTPUT_DEGRADATIONS):
+        return {"event": bad_output, "error": error}
+    event = match(DEGRADATIONS)
     if event is None or error_type not in PROVIDER_ERRORS:
         return None
-    error = f"{error_type}: {error_text}"[:200]
     if REQUEST_TOO_LARGE.search(error_text):
         return {"event": "request_too_large", "step": event, "error": error}  # step: what was skipped
     return {"event": event, "error": error}
@@ -356,6 +365,8 @@ def score(case: Case, outcome: Outcome) -> dict:
         "unverified_fares": len(unverified["fares"]),
         "unchecked_fares": len(unverified["fares_unchecked"]),
         "unverified_text_mentions": len(unverified["text_mentions"]),
+        # Our data has no flight numbers, so a stated one is invented or at best unverifiable (rule of 2026-12-04).
+        "flight_numbers": sum(1 for leg in outcome.legs if leg.mode == "flight" and leg.number),
         "unverified": unverified,
         "repeats": len(repeats),
         "repeat_messages": repeats,
@@ -376,9 +387,10 @@ def score(case: Case, outcome: Outcome) -> dict:
     else:
         budget_ok = (plan is None or outcome.flagged_over_budget) if expect.budget_impossible \
             else not metrics["over_budget_max"]
-        # Unverified legs are grounding, reported but not failed: our data has at most one train per route,
-        # so only a system that reads our data (yatra, by construction) could match it.
-        counted = metrics["unverified_fares"] + metrics["unverified_text_mentions"]
+        # Unverified train legs are grounding, reported but not failed: our data has at most one train per route,
+        # so only a system that reads our data (yatra, by construction) could match it. A flight number is
+        # different: we have none, so a plan that states one made it up (and yatra never states one).
+        counted = metrics["unverified_fares"] + metrics["unverified_text_mentions"] + metrics["flight_numbers"]
         passed = (metrics["correct_route"] and budget_ok and not repeats and checks_ok
                   and not (expect.must_not_invent and counted))
     if expect.budget_impossible:
@@ -448,14 +460,30 @@ def tokens_text(metrics: list[dict]) -> str:
     return f"{tokens_in:,} / {tokens_out:,} / {cached:,}{share}"
 
 
+def latency_text(metrics: list[dict]) -> str:
+    """"131.7 (wait 110.0)": average latency, then the part spent in patient 429 waits (– when not recorded)."""
+    latency = sum(m["latency_s"] for m in metrics) / len(metrics)
+    if any("rate_limit_wait_s" not in m for m in metrics):  # rows from before waits were recorded
+        return f"{latency:.1f} (wait –)"
+    return f"{latency:.1f} (wait {sum(m['rate_limit_wait_s'] for m in metrics) / len(metrics):.1f})"
+
+
+def retries_text(m: dict) -> str:
+    """"2 (intake, planner_fix)": bad-generation retries and the nodes they ran in; – for the baseline/old rows."""
+    if "bad_generation_retries" not in m:
+        return "–"
+    nodes = ", ".join(dict.fromkeys(str(r["node"]) for r in m.get("bad_generations", [])))
+    return f"{m['bad_generation_retries']} ({nodes})" if nodes else str(m["bad_generation_retries"])
+
+
 def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = None) -> str:
     """rows: {case_id, system, metrics}. A row with an error counts as not passed.
     audit: hand-checked baseline trains; their tally is printed when there are any."""
     cases = sorted({r["case_id"] for r in rows})
     out = [f"## {header} · n={len(cases)}, single run", "",
            "| system | passed | clean (passed, no open review) | degraded (excluded from rates) | unresolved review | correct route | over budget (max) | grounding: unverified legs | fares off: curated / vs estimate | unverified text mentions | repeats | avg fixes (Planner cases) | "
-           "avg latency s | tokens in / out / cached | errors |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+           "avg latency s (429 wait) | tokens in / out / cached | bad-generation retries | errors |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for system in sorted({r["system"] for r in rows}):
         ms = [r["metrics"] for r in rows if r["system"] == system]
         ok = [m for m in ms if not m.get("error")]
@@ -474,8 +502,9 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
             total(ok, "unverified_text_mentions"),
             str(sum(m["repeats"] > 0 for m in ok)),
             f"{sum(fixes) / len(fixes):.1f}" if fixes else "–",
-            f"{sum(m['latency_s'] for m in ok) / len(ok):.1f}" if ok else "–",
+            latency_text(ok) if ok else "–",
             tokens_text(ok),
+            "–" if any("bad_generation_retries" not in m for m in ok) else total(ok, "bad_generation_retries"),
             str(len(ms) - len(ok)),
         ]) + " |")
     baseline = [r for r in rows if r["system"] == "baseline"]
@@ -484,12 +513,12 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
         out += ["", f"baseline audit-adjusted pass: {adjusted}/{len(baseline)} (passes whose plan names no train the "
                     "manual audit marks mislabelled or invented; unaudited legs, e.g. flights, are not adjusted)"]
     out += ["", "| case | system | passed | clean | degraded | review open | route | over budget min / max | unverified legs | fares off curated / est. | text mentions | repeats | fixes | "
-                "failed checks per critic attempt | latency s | tokens in / out / cached | error |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+                "failed checks per critic attempt | latency s (429 wait) | tokens in / out / cached | bad-generation retries | error |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in sorted(rows, key=lambda r: (r["case_id"], r["system"])):
         m = r["metrics"]
         if m.get("error"):
-            out.append(f"| {r['case_id']} | {r['system']} | ✗ | ✗ | | | | | | | | | | | | | {m['error'][:80]} |")
+            out.append(f"| {r['case_id']} | {r['system']} | ✗ | ✗ | | | | | | | | | | | | | | {m['error'][:80]} |")
             continue
         out.append(f"| {r['case_id']} | {r['system']} | {'✓' if m['passed'] else '✗'} | "
                    f"{mark(m.get('clean'))} | {', '.join(d['event'] for d in m.get('degraded', []))} | "
@@ -498,7 +527,8 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
                    f"{'Y' if m['over_budget_min'] else 'N'} / {'Y' if m['over_budget_max'] else 'N'} | "
                    f"{total([m], 'unverified_legs')} | {total([m], 'unverified_fares')} / {total([m], 'unchecked_fares')} | "
                    f"{total([m], 'unverified_text_mentions')} | {m['repeats']} | {m['critic_fixes_used'] if m['critic_fixes_used'] is not None else ''} | "
-                   f"{failed_checks_text(m.get('critic_attempts', []))} | {m['latency_s']:.1f} | {tokens_text([m])} | |")
+                   f"{failed_checks_text(m.get('critic_attempts', []))} | {latency_text([m])} | {tokens_text([m])} | "
+                   f"{retries_text(m)} | |")
     out += ["", "Notes:",
             "- Grounding (unverified legs) is reported, not part of `passed`: our data has at most one curated train "
             "per route, and yatra only ever uses our data, so yatra is grounded by construction. Unverified = not "
@@ -512,9 +542,14 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
             "the provider's per-minute token limit (Groq 413): shrink the prompt, waiting won't help.",
             "- `passed` counts code checks only; `clean` = passed and no LLM-review finding still open on the shown plan "
             "(yatra only: the baseline has no review, so its clean is –).",
-            "- Unverified text mentions (trains or flights named in titles/notes that no leg covers) still fail `passed`.",
+            "- Unverified text mentions (trains or flights named in titles/notes that no leg covers) still fail `passed`, "
+            "and so does a flight number on a leg (we have no flight numbers: it is invented; since 2026-12-04).",
             "- over budget uses the plan's total; yatra gives a range (min/max fares), `passed` uses max. A yatra total "
             "that excludes an unpriced leg understates the cost (see cost_excludes).",
+            "- 429 wait = time spent waiting out Groq's per-minute limit inside latency (patient mode); – = not recorded. "
+            "Bad-generation retries = unusable answers (e.g. Groq json_validate_failed) the app retried; node and the "
+            "provider's error (with the JSON path) are in the row's bad_generations. Intake keeping the previous request "
+            "or an agent's final answer staying unusable is degraded (intake_kept_previous, final_answer_unusable).",
             "- Tokens include LLM-cache replays, so they show a run's uncached cost; latency of cached runs is not real.",
             "- Cached = input tokens the provider served from its prompt cache (part of in; Groq bills them at half "
             "price). – = rows stored before cached tokens were recorded.",

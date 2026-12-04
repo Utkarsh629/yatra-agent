@@ -330,7 +330,8 @@ def planner_fix(state: TripState) -> dict:
     itinerary = state["itinerary"]
     options = state.get("transport_options", [])
     attempts = state.get("attempts", 0) + 1
-    fails = [p.message for p in state.get("critique", []) if p.severity == "fail"]
+    # Only what a plan change can fix: an impossible budget stays in the push-back, not in the fix prompt.
+    fails = [p.message for p in state.get("critique", []) if p.severity == "fail" and p.fixable]
     report_step(fix_step(fails))
     destination = find_destination(request)
     context, _ = plan_setup(request, destination, state.get("language", "english"))

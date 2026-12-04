@@ -118,13 +118,10 @@ def critic(state: TripState) -> dict:
 
 
 def after_critic(state: TripState) -> str:
-    """Plain-code routing. Unfixable beats everything: retrying can't change the budget maths."""
-    problems = state.get("critique", [])
-    if any(p.severity == "fail" and not p.fixable for p in problems):
-        return "final"
-    if count_fails(problems) > 0 and state.get("attempts", 0) < MAX_FIX_ATTEMPTS:
-        return "fix"
-    return "final"
+    """Plain-code routing: fix while a fixable fail is open and attempts remain. An unfixable fail (an impossible
+    budget) doesn't stop the fixes: the plan under "If you can stretch the budget" should still be sound."""
+    fixable = any(p.severity == "fail" and p.fixable for p in state.get("critique", []))
+    return "fix" if fixable and state.get("attempts", 0) < MAX_FIX_ATTEMPTS else "final"
 
 
 def finalize(state: TripState) -> dict:
