@@ -113,7 +113,7 @@
   --animate-from-right: from-right .45s cubic-bezier(.4, 0, .2, 1) both;
   /* Planning: skeleton bars pulse, the current stage glows, the vehicle squashes and stretches on a swap. */
   --animate-skeleton: skeleton 1.2s ease-in-out infinite;
-  --animate-beacon: beacon 1.6s ease-out infinite;
+  --animate-beacon: beacon 2s ease-out infinite; /* the active progress row: a faint 4px ring */
   --animate-swap: swap .45s cubic-bezier(.4, 0, .2, 1) both;
   /* The trip timeline: each day's line grows down to the next dot (days start 0.3s apart). */
   --animate-grow-line: grow-line .5s ease-out both;
@@ -141,8 +141,8 @@
     50% { opacity: .45; }
   }
   @keyframes beacon {
-    0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 45%, transparent); }
-    100% { box-shadow: 0 0 0 8px color-mix(in oklab, var(--accent) 0%, transparent); }
+    0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 25%, transparent); }
+    100% { box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 0%, transparent); }
   }
   @keyframes grow-line {  /* scale only: Tailwind's -translate-x-1/2 uses the separate `translate` property */
     from { transform: scaleY(0); }
@@ -165,6 +165,22 @@
   @keyframes station {
     0% { box-shadow: 0 0 0 0 rgb(232 162 26 / 0.55); }
     100% { box-shadow: 0 0 0 7px rgb(232 162 26 / 0); }
+  }
+}
+
+/* The soft accent tint behind accent-text (active progress row, View plan). Mixed into the solid glass colour,
+   not laid over the glass: a see-through tint takes on the hills behind it and drops below 4.5:1 in dark mode.
+   Without color-mix (old browsers): the plain solid glass, never the build tool's default fallback (full accent). */
+@utility tint-soft {
+  background-color: var(--glass-solid);
+  @supports (color: color-mix(in oklab, red, red)) {
+    background-color: color-mix(in oklab, var(--accent) 12%, var(--glass-solid));
+  }
+}
+@utility tint-strong {
+  background-color: var(--glass-solid);
+  @supports (color: color-mix(in oklab, red, red)) {
+    background-color: color-mix(in oklab, var(--accent) 18%, var(--glass-solid));
   }
 }
 

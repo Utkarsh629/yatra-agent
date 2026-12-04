@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import ChatPanel from './components/ChatPanel.jsx'
 import GoogleSignIn from './components/GoogleSignIn.jsx'
 import { ThemeToggle } from './components/Header.jsx'
@@ -7,9 +7,13 @@ import Scene from './components/Scene.jsx'
 import ServerBanner from './components/ServerBanner.jsx'
 import TripsDialog from './components/TripsDialog.jsx'
 import Wordmark from './components/Wordmark.jsx'
+import { demoName, loadDemo } from './demo.js'
 import { useTheme } from './theme.js'
 
 const SESSION_KEY = 'yatra.session'
+
+// Dev replay (demo.js): null in production builds and for unknown names. Read once, at load.
+const DEMO = demoName(typeof window === 'undefined' ? '' : window.location.search, import.meta.env.DEV)
 
 // localStorage keeps the 7-day token across reloads. Safe only because the app never renders
 // server or model text as HTML (see CLAUDE.md): an injected script could read it otherwise.
@@ -32,6 +36,8 @@ export default function App() {
   const [showSample, setShowSample] = useState(false) // signed out only
   const [notice, setNotice] = useState('') // why the last session ended, shown on the sign-in page
   const [theme, toggleTheme] = useTheme()
+  const [demo, setDemo] = useState(null) // the loaded scenario
+  useEffect(() => { if (DEMO) loadDemo(DEMO).then(setDemo) }, [])
 
   function signIn(newSession) { // { token, name, email, role }
     localStorage.setItem(SESSION_KEY, JSON.stringify(newSession))
@@ -59,6 +65,18 @@ export default function App() {
   const cornerToggle = (className) => (
     <ThemeToggle theme={theme} onToggle={toggleTheme} className={`glass fixed top-3 right-3 z-20 ${className}`} />
   )
+
+  // Dev replay: a chat with no session, no health check, no saved trips. Nothing here calls the API.
+  if (DEMO) {
+    if (!demo) return null // the scenario file is still loading (a local module, a few ms)
+    return (
+      <div className="min-h-dvh">
+        <ChatPanel key={chatKey} token={null} demo={demo}
+          header={{ name: `Demo: ${DEMO}`, theme, onToggleTheme: toggleTheme, onNewChat: () => newChat() }}
+          onUnauthorized={() => {}} />
+      </div>
+    )
+  }
 
   if (!session && showSample) {
     return (

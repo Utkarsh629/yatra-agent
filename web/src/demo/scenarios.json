@@ -1,0 +1,639 @@
+{
+ "plan": {
+  "message": "Chennai to Bengaluru, 3 days, 4 of us, ₹50,000 total, in March 2027.",
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "plan"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "step",
+    "data": "Planning your trip to Bengaluru…"
+   },
+   {
+    "event": "step",
+    "data": "Searching trains Chennai → Bengaluru…"
+   },
+   {
+    "event": "step",
+    "data": "Checking the plan…"
+   },
+   {
+    "event": "reply",
+    "data": "Bengaluru: 3-day plan for 4\n\nGetting there by train: Brindavan Express (12639), CC (AC chair car), departs 07:40, about 6.3 h to KSR Bengaluru, ₹550 per person (estimated).\n  Check live prices: https://www.irctc.co.in/nget/train-search\nComing back by train: Brindavan Express (12640), CC (AC chair car), departs 15:15, about 6.3 h from KSR Bengaluru to Chennai, ₹550 per person (estimated).\n  Check live prices: https://www.irctc.co.in/nget/train-search\n\nDay 1: Arrival\n  15:00–17:00 Demo: an easy first walk (easy)\n\nDay 2: Full day\n  09:30–12:00 Demo: a morning sight (easy)\n  14:30–17:00 Demo: an afternoon sight (easy)\n\nDay 3: Departure\n  09:00–11:00 Demo: a short last outing (easy)\n\nCost: about ₹10,100 per person; about ₹40,400 for the group.\nNotes: Demo data: placeholder activities for testing the screen, not a real plan.\nAssumptions:\n- Stay, food, local travel and entry fees estimated at ₹3,000 per person per day × 3 days (nights on an overnight train are not deducted).\n- Return fare and journey time assumed the same as the outbound direction.\n- Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15.\n- All prices are estimates; check live prices before booking."
+   },
+   {
+    "event": "itinerary",
+    "data": {
+     "itinerary": {
+      "destination": "Bengaluru",
+      "days": [
+       {
+        "day": 1,
+        "title": "Arrival",
+        "activities": [
+         {
+          "start": "15:00",
+          "end": "17:00",
+          "title": "Demo: an easy first walk",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       },
+       {
+        "day": 2,
+        "title": "Full day",
+        "activities": [
+         {
+          "start": "09:30",
+          "end": "12:00",
+          "title": "Demo: a morning sight",
+          "effort": "easy",
+          "suits": []
+         },
+         {
+          "start": "14:30",
+          "end": "17:00",
+          "title": "Demo: an afternoon sight",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       },
+       {
+        "day": 3,
+        "title": "Departure",
+        "activities": [
+         {
+          "start": "09:00",
+          "end": "11:00",
+          "title": "Demo: a short last outing",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       }
+      ],
+      "outbound": {
+       "id": "train-chennai-bengaluru-12639-cc",
+       "mode": "train",
+       "name": "Brindavan Express (12639)",
+       "travel_class": "CC",
+       "from_city": "Chennai",
+       "to_hub": "KSR Bengaluru",
+       "slot": "morning",
+       "fare_min_inr": 550,
+       "fare_max_inr": 550,
+       "source": "curated",
+       "check_live_url": "https://www.irctc.co.in/nget/train-search",
+       "last_mile": null,
+       "return_slot": "evening",
+       "return_name": "Brindavan Express (12640)",
+       "departs_at": "07:40",
+       "return_departs_at": "15:15",
+       "arrives_at": "14:00",
+       "return_arrives_at": "21:15",
+       "runs_days": null,
+       "hours": 6.3,
+       "airport_hours": 0.0
+      },
+      "return_trip": {
+       "id": "train-chennai-bengaluru-12639-cc",
+       "mode": "train",
+       "name": "Brindavan Express (12640)",
+       "travel_class": "CC",
+       "from_city": "Chennai",
+       "to_hub": "KSR Bengaluru",
+       "slot": "morning",
+       "fare_min_inr": 550,
+       "fare_max_inr": 550,
+       "source": "curated",
+       "check_live_url": "https://www.irctc.co.in/nget/train-search",
+       "last_mile": null,
+       "return_slot": "evening",
+       "return_name": "Brindavan Express (12640)",
+       "departs_at": "07:40",
+       "return_departs_at": "15:15",
+       "arrives_at": "14:00",
+       "return_arrives_at": "21:15",
+       "runs_days": null,
+       "hours": 6.3,
+       "airport_hours": 0.0
+      },
+      "cost": {
+       "people": 4,
+       "days": 3,
+       "transport_per_person_min_inr": 1100,
+       "transport_per_person_max_inr": 1100,
+       "ground_per_person_inr": 9000,
+       "per_person_min_inr": 10100,
+       "per_person_max_inr": 10100,
+       "total_min_inr": 40400,
+       "total_max_inr": 40400,
+       "excludes": []
+      },
+      "notes": "Demo data: placeholder activities for testing the screen, not a real plan.",
+      "assumptions": [
+       "Stay, food, local travel and entry fees estimated at ₹3,000 per person per day × 3 days (nights on an overnight train are not deducted).",
+       "Return fare and journey time assumed the same as the outbound direction.",
+       "Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15.",
+       "All prices are estimates; check live prices before booking."
+      ]
+     },
+     "problems": [],
+     "unfixable": false,
+     "unfixable_text": null,
+     "cost_text": "about ₹40,400 for the group",
+     "per_person_text": "about ₹10,100 per person",
+     "legs": [
+      {
+       "title": "Getting there by train",
+       "mode": "train",
+       "lines": [
+        {
+         "kind": "main",
+         "text": "Brindavan Express (12639), CC (AC chair car), departs 07:40, about 6.3 h to KSR Bengaluru, ₹550 per person (estimated)."
+        }
+       ],
+       "source_text": "Fare from our route list",
+       "check_url": "https://www.irctc.co.in/nget/train-search",
+       "departs": "07:40",
+       "arrives": "14:00"
+      },
+      {
+       "title": "Coming back by train",
+       "mode": "train",
+       "lines": [
+        {
+         "kind": "main",
+         "text": "Brindavan Express (12640), CC (AC chair car), departs 15:15, about 6.3 h from KSR Bengaluru to Chennai, ₹550 per person (estimated)."
+        }
+       ],
+       "source_text": "Fare from our route list",
+       "check_url": "https://www.irctc.co.in/nget/train-search",
+       "departs": "15:15",
+       "arrives": "21:15"
+      }
+     ],
+     "budget_total_inr": 50000,
+     "budget_text": "for 4 · ₹9,600 under your budget",
+     "last_day_text": "Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15."
+    }
+   }
+  ]
+ },
+ "fix": {
+  "message": "Chennai to Bengaluru, 3 days, 4 of us, ₹50,000 total, in March 2027.",
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "plan"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "step",
+    "data": "Planning your trip to Bengaluru…"
+   },
+   {
+    "event": "step",
+    "data": "Searching trains Chennai → Bengaluru…"
+   },
+   {
+    "event": "step",
+    "data": "Checking the plan…"
+   },
+   {
+    "event": "step",
+    "data": "Fixing: Day 1: 'Demo: an easy first walk' starts at 10:00, but the journey only ends around 14:00…"
+   },
+   {
+    "event": "step",
+    "data": "Checking the fixed plan…"
+   },
+   {
+    "event": "reply",
+    "data": "Bengaluru: 3-day plan for 4\n\nGetting there by train: Brindavan Express (12639), CC (AC chair car), departs 07:40, about 6.3 h to KSR Bengaluru, ₹550 per person (estimated).\n  Check live prices: https://www.irctc.co.in/nget/train-search\nComing back by train: Brindavan Express (12640), CC (AC chair car), departs 15:15, about 6.3 h from KSR Bengaluru to Chennai, ₹550 per person (estimated).\n  Check live prices: https://www.irctc.co.in/nget/train-search\n\nDay 1: Arrival\n  15:00–17:00 Demo: an easy first walk (easy)\n\nDay 2: Full day\n  09:30–12:00 Demo: a morning sight (easy)\n  14:30–17:00 Demo: an afternoon sight (easy)\n\nDay 3: Departure\n  09:00–11:00 Demo: a short last outing (easy)\n\nCost: about ₹10,100 per person; about ₹40,400 for the group.\nNotes: Demo data: placeholder activities for testing the screen, not a real plan.\nAssumptions:\n- Stay, food, local travel and entry fees estimated at ₹3,000 per person per day × 3 days (nights on an overnight train are not deducted).\n- Return fare and journey time assumed the same as the outbound direction.\n- Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15.\n- All prices are estimates; check live prices before booking."
+   },
+   {
+    "event": "itinerary",
+    "data": {
+     "itinerary": {
+      "destination": "Bengaluru",
+      "days": [
+       {
+        "day": 1,
+        "title": "Arrival",
+        "activities": [
+         {
+          "start": "15:00",
+          "end": "17:00",
+          "title": "Demo: an easy first walk",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       },
+       {
+        "day": 2,
+        "title": "Full day",
+        "activities": [
+         {
+          "start": "09:30",
+          "end": "12:00",
+          "title": "Demo: a morning sight",
+          "effort": "easy",
+          "suits": []
+         },
+         {
+          "start": "14:30",
+          "end": "17:00",
+          "title": "Demo: an afternoon sight",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       },
+       {
+        "day": 3,
+        "title": "Departure",
+        "activities": [
+         {
+          "start": "09:00",
+          "end": "11:00",
+          "title": "Demo: a short last outing",
+          "effort": "easy",
+          "suits": []
+         }
+        ]
+       }
+      ],
+      "outbound": {
+       "id": "train-chennai-bengaluru-12639-cc",
+       "mode": "train",
+       "name": "Brindavan Express (12639)",
+       "travel_class": "CC",
+       "from_city": "Chennai",
+       "to_hub": "KSR Bengaluru",
+       "slot": "morning",
+       "fare_min_inr": 550,
+       "fare_max_inr": 550,
+       "source": "curated",
+       "check_live_url": "https://www.irctc.co.in/nget/train-search",
+       "last_mile": null,
+       "return_slot": "evening",
+       "return_name": "Brindavan Express (12640)",
+       "departs_at": "07:40",
+       "return_departs_at": "15:15",
+       "arrives_at": "14:00",
+       "return_arrives_at": "21:15",
+       "runs_days": null,
+       "hours": 6.3,
+       "airport_hours": 0.0
+      },
+      "return_trip": {
+       "id": "train-chennai-bengaluru-12639-cc",
+       "mode": "train",
+       "name": "Brindavan Express (12640)",
+       "travel_class": "CC",
+       "from_city": "Chennai",
+       "to_hub": "KSR Bengaluru",
+       "slot": "morning",
+       "fare_min_inr": 550,
+       "fare_max_inr": 550,
+       "source": "curated",
+       "check_live_url": "https://www.irctc.co.in/nget/train-search",
+       "last_mile": null,
+       "return_slot": "evening",
+       "return_name": "Brindavan Express (12640)",
+       "departs_at": "07:40",
+       "return_departs_at": "15:15",
+       "arrives_at": "14:00",
+       "return_arrives_at": "21:15",
+       "runs_days": null,
+       "hours": 6.3,
+       "airport_hours": 0.0
+      },
+      "cost": {
+       "people": 4,
+       "days": 3,
+       "transport_per_person_min_inr": 1100,
+       "transport_per_person_max_inr": 1100,
+       "ground_per_person_inr": 9000,
+       "per_person_min_inr": 10100,
+       "per_person_max_inr": 10100,
+       "total_min_inr": 40400,
+       "total_max_inr": 40400,
+       "excludes": []
+      },
+      "notes": "Demo data: placeholder activities for testing the screen, not a real plan.",
+      "assumptions": [
+       "Stay, food, local travel and entry fees estimated at ₹3,000 per person per day × 3 days (nights on an overnight train are not deducted).",
+       "Return fare and journey time assumed the same as the outbound direction.",
+       "Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15.",
+       "All prices are estimates; check live prices before booking."
+      ]
+     },
+     "problems": [],
+     "unfixable": false,
+     "unfixable_text": null,
+     "cost_text": "about ₹40,400 for the group",
+     "per_person_text": "about ₹10,100 per person",
+     "legs": [
+      {
+       "title": "Getting there by train",
+       "mode": "train",
+       "lines": [
+        {
+         "kind": "main",
+         "text": "Brindavan Express (12639), CC (AC chair car), departs 07:40, about 6.3 h to KSR Bengaluru, ₹550 per person (estimated)."
+        }
+       ],
+       "source_text": "Fare from our route list",
+       "check_url": "https://www.irctc.co.in/nget/train-search",
+       "departs": "07:40",
+       "arrives": "14:00"
+      },
+      {
+       "title": "Coming back by train",
+       "mode": "train",
+       "lines": [
+        {
+         "kind": "main",
+         "text": "Brindavan Express (12640), CC (AC chair car), departs 15:15, about 6.3 h from KSR Bengaluru to Chennai, ₹550 per person (estimated)."
+        }
+       ],
+       "source_text": "Fare from our route list",
+       "check_url": "https://www.irctc.co.in/nget/train-search",
+       "departs": "15:15",
+       "arrives": "21:15"
+      }
+     ],
+     "budget_total_inr": 50000,
+     "budget_text": "for 4 · ₹9,600 under your budget",
+     "last_day_text": "Last day ends by 14:15, leaving time to check out and reach the station; the return train leaves at 15:15."
+    }
+   }
+  ]
+ },
+ "picks": {
+  "message": "Suggest a hill station from Delhi for 4 of us, ₹60,000 total, in May 2027.",
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "discover"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "step",
+    "data": "Finding destinations that fit…"
+   },
+   {
+    "event": "step",
+    "data": "Searching places that match…"
+   },
+   {
+    "event": "reply",
+    "data": "Here are 3 options:\n\n1. Shimla, Himachal Pradesh (hill): about ₹40,000 stay + ₹5,080 by train both ways = ₹45,080 for the group*\n   Classic colonial-era hill station with pine forests, a pedestrian Mall Road, cool summers and a chance of snow in December and January.\n2. Mussoorie, Uttarakhand (hill): about ₹44,800 stay + ₹3,400 by train both ways = ₹48,200 for the group*\n   Popular hill station above Dehradun with a long Mall Road, Himalayan views, a ropeway, waterfalls and the quieter Landour cantonment.\n3. Nainital, Uttarakhand (hill): about ₹40,000 stay + ₹3,200 by train both ways = ₹43,200 for the group*\n   Lake town in the Kumaon hills: boating on Naini Lake, a ropeway, the Mall Road and nearby lakes at Bhimtal and Sattal.\n\n* Estimates. Stay includes food, local travel and entry fees.\nAssumptions:\n- Trains/flights: cheapest option from Delhi, both ways, at the lowest listed fare (estimated).\n\nReply with a number or a name to pick one."
+   },
+   {
+    "event": "candidates",
+    "data": {
+     "picks": [
+      {
+       "name": "Shimla",
+       "state": "Himachal Pradesh",
+       "type": "hill",
+       "best_months": [
+        3,
+        4,
+        5,
+        6,
+        12,
+        1
+       ],
+       "avoid_months": [
+        7,
+        8
+       ],
+       "cost_per_person_per_day_inr": 2500,
+       "nearest_airport": "Chandigarh (about 115 km); Shimla airport has few flights",
+       "nearest_station": "Kalka (mainline railhead, about 80 km by road); toy train on to Shimla",
+       "lat": 31.1,
+       "lon": 77.17,
+       "airport_km": 115,
+       "station_km": 80,
+       "family_notes": "Mall Road and Ridge are pedestrian but hilly; steep lanes are hard for seniors. Kalka-Shimla toy train is a hit with kids.",
+       "description": "Classic colonial-era hill station with pine forests, a pedestrian Mall Road, cool summers and a chance of snow in December and January. Easy family trip with a famous toy train ride.",
+       "unsure": [
+        "cost_per_person_per_day_inr",
+        "best_months",
+        "nearest_airport",
+        "nearest_station",
+        "lat",
+        "lon",
+        "airport_km",
+        "station_km"
+       ],
+       "estimated_ground_cost_inr": 40000,
+       "transport_total_inr": 5080,
+       "transport_mode": "train",
+       "transport_road_km": 80,
+       "reason": "Classic colonial-era hill station with pine forests, a pedestrian Mall Road, cool summers and a chance of snow in December and January.",
+       "cost_text": "about ₹40,000 stay + ₹5,080 by train both ways = ₹45,080 for the group",
+       "total_text": "₹45,080 for the group",
+       "breakdown_text": "₹40,000 stay + ₹5,080 by train both ways"
+      },
+      {
+       "name": "Mussoorie",
+       "state": "Uttarakhand",
+       "type": "hill",
+       "best_months": [
+        3,
+        4,
+        5,
+        6,
+        10,
+        11
+       ],
+       "avoid_months": [
+        7,
+        8
+       ],
+       "cost_per_person_per_day_inr": 2800,
+       "nearest_airport": "Dehradun Jolly Grant (about 60 km)",
+       "nearest_station": "Dehradun (about 35 km)",
+       "lat": 30.46,
+       "lon": 78.07,
+       "airport_km": 60,
+       "station_km": 35,
+       "family_notes": "Mall Road is long and sloping; seniors may prefer short stretches. The Gun Hill ropeway and Kempty Falls suit kids. Weekends get crowded with Delhi traffic.",
+       "description": "Popular hill station above Dehradun with a long Mall Road, Himalayan views, a ropeway, waterfalls and the quieter Landour cantonment.",
+       "unsure": [
+        "best_months",
+        "avoid_months",
+        "cost_per_person_per_day_inr",
+        "airport_km",
+        "station_km",
+        "lat",
+        "lon",
+        "family_notes"
+       ],
+       "estimated_ground_cost_inr": 44800,
+       "transport_total_inr": 3400,
+       "transport_mode": "train",
+       "transport_road_km": 35,
+       "reason": "Popular hill station above Dehradun with a long Mall Road, Himalayan views, a ropeway, waterfalls and the quieter Landour cantonment.",
+       "cost_text": "about ₹44,800 stay + ₹3,400 by train both ways = ₹48,200 for the group",
+       "total_text": "₹48,200 for the group",
+       "breakdown_text": "₹44,800 stay + ₹3,400 by train both ways"
+      },
+      {
+       "name": "Nainital",
+       "state": "Uttarakhand",
+       "type": "hill",
+       "best_months": [
+        3,
+        4,
+        5,
+        6,
+        10,
+        11
+       ],
+       "avoid_months": [
+        7,
+        8
+       ],
+       "cost_per_person_per_day_inr": 2500,
+       "nearest_airport": "Pantnagar (about 70 km)",
+       "nearest_station": "Kathgodam (about 35 km)",
+       "lat": 29.38,
+       "lon": 79.46,
+       "airport_km": 70,
+       "station_km": 35,
+       "family_notes": "Boating on Naini Lake and the flat Mall Road suit all ages. The ropeway to Snow View is easy. Peak summer weekends are very crowded.",
+       "description": "Lake town in the Kumaon hills: boating on Naini Lake, a ropeway, the Mall Road and nearby lakes at Bhimtal and Sattal.",
+       "unsure": [
+        "best_months",
+        "avoid_months",
+        "cost_per_person_per_day_inr",
+        "airport_km",
+        "station_km",
+        "lat",
+        "lon",
+        "family_notes"
+       ],
+       "estimated_ground_cost_inr": 40000,
+       "transport_total_inr": 3200,
+       "transport_mode": "train",
+       "transport_road_km": 35,
+       "reason": "Lake town in the Kumaon hills: boating on Naini Lake, a ropeway, the Mall Road and nearby lakes at Bhimtal and Sattal.",
+       "cost_text": "about ₹40,000 stay + ₹3,200 by train both ways = ₹43,200 for the group",
+       "total_text": "₹43,200 for the group",
+       "breakdown_text": "₹40,000 stay + ₹3,200 by train both ways"
+      }
+     ],
+     "note": null,
+     "footnote": "* Estimates. Stay includes food, local travel and entry fees.",
+     "assumptions": [
+      "Trains/flights: cheapest option from Delhi, both ways, at the lowest listed fare (estimated)."
+     ]
+    }
+   }
+  ]
+ },
+ "clarify": {
+  "message": "Plan a trip for us",
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "clarify"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "reply",
+    "data": "A few quick questions so I can plan this well (answer what you know; I'll assume the rest):\n- How many people are travelling?\n- What's your budget for the trip, in total or per person?\n- How many days is the trip?\n- Which city will you be starting from?"
+   }
+  ]
+ },
+ "error": {
+  "message": "Chennai to Bengaluru, 3 days, 4 of us, ₹50,000 total.",
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "plan"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "step",
+    "data": "Planning your trip to Bengaluru…"
+   },
+   {
+    "event": "error",
+    "data": "Something went wrong on our side. Please try again."
+   }
+  ]
+ },
+ "busy": {
+  "message": "Chennai to Bengaluru, 3 days, 4 of us, ₹50,000 total.",
+  "pause_s": 50,
+  "events": [
+   {
+    "event": "thread",
+    "data": "demo"
+   },
+   {
+    "event": "route",
+    "data": "plan"
+   },
+   {
+    "event": "step",
+    "data": "Reading your message…"
+   },
+   {
+    "event": "step",
+    "data": "Planning your trip to Bengaluru…"
+   },
+   {
+    "event": "error",
+    "data": "Our AI providers are busy right now. Please try again in a few minutes."
+   }
+  ]
+ }
+}

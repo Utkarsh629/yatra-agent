@@ -1,11 +1,12 @@
-// Every star shows in open sky on Welcome: on screen, below the header, beside the content column,
-// clear of the orb and its tooltip, and above the back hill. Geometry mirrors Scene.jsx and Welcome.jsx.
+// Every star shows in open sky on Welcome and on the chat screen: on screen, below the header, beside the content
+// column, clear of the orb and its tooltip, and above the back hill. Geometry mirrors Scene.jsx, Welcome.jsx and
+// ChatPanel.jsx (max-w-6xl minus its px-4 padding).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { STARS } from './scene.js'
 
 const HEADER = 60 // Header height (44px toggle + py-2)
-const COLUMN = 800 // Welcome's content width
+const COLUMNS = { welcome: 800, chat: 1120 } // content widths
 const ORB = { right: 76, left: 204, top: 96, bottom: 218 } // orb + tooltip, from the viewport's right edge
 const MARGIN = 12
 
@@ -24,8 +25,8 @@ function toScreen([x, y], width, height) {
   return [width / 2 + (x - 720) * s, height - (1060 - y) * s]
 }
 
-for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080]]) {
-  test(`all ${STARS.length} stars are in open sky at ${width}x${height}`, () => {
+for (const [screen, COLUMN] of Object.entries(COLUMNS)) for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080]]) {
+  test(`all ${STARS.length} stars are in open sky on ${screen} at ${width}x${height}`, () => {
     for (const star of STARS) {
       const [x, y] = toScreen(star, width, height)
       const where = `star at ${star[0]},${star[1]} -> ${x.toFixed(0)},${y.toFixed(0)}`

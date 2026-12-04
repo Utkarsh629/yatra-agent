@@ -14,8 +14,9 @@ function Row({ row }) {
   const active = row.status === 'active'
   const quiet = row.status === 'skipped' || row.status === 'stopped'
   return (
-    <li className={`flex items-start gap-3 rounded-xl px-3 py-2 ${active ? 'bg-accent text-btn-text motion-safe:animate-beacon' : ''}`}>
-      <span className={`mt-0.5 shrink-0 ${active ? '' : quiet ? 'text-muted' : 'text-accent-text'}`}>
+    // Active: a soft accent tint, accent-text label and a 2px accent edge (every row keeps the edge's space).
+    <li className={`flex items-start gap-3 rounded-xl border-l-2 px-3 py-2 ${active ? 'border-accent tint-strong text-accent-text motion-safe:animate-beacon' : 'border-transparent'}`}>
+      <span className={`mt-0.5 shrink-0 ${quiet ? 'text-muted' : 'text-accent-text'}`}>
         <VehicleIcon name={row.icon} />
       </span>
       <span className="min-w-0 flex-1">

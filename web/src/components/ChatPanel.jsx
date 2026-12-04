@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, endsSession, streamChat } from '../api.js'
-import { initialProgress, progressReducer } from '../progress.js'
+import { DROPPED, applyEvent, lastUserText, runTurn } from '../chatTurn.js'
+import { replay } from '../demo.js'
+import { initialProgress } from '../progress.js'
 import Composer from './Composer.jsx'
 import Header from './Header.jsx'
 import MessageList from './MessageList.jsx'
@@ -11,8 +13,6 @@ import TripSkeleton from './TripSkeleton.jsx'
 import Welcome from './Welcome.jsx'
 
 const LEAVE_MS = 550 // Welcome's exit on the first send (index.css: lift, sink, slide-away)
-
-const DROPPED = 'The connection dropped before the answer arrived. Send your message again to continue this chat.'
 
 // An opened saved trip starts the chat with a note and its plan; the server thread carries the rest.
 function seedMessages(trip) {
@@ -30,7 +30,8 @@ function seedMessages(trip) {
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
 // It also draws the screen's Scene and Header, because both depend on whether the chat is still empty.
 // header: Header's props (name, onNewChat, onLogOut, theme…); onOpenTrips is shared with it.
-export default function ChatPanel({ token, initialTrip, header, onUnauthorized, onOpenTrips }) {
+// demo: a recorded scenario (dev only, demo.js): its message is sent on mount and every turn replays it, no network.
+export default function ChatPanel({ token, initialTrip, header, onUnauthorized, onOpenTrips, demo = null }) {
   // useState(() => ...) runs once: an opened trip seeds the chat only when the panel is created.
   const [messages, setMessages] = useState(() => seedMessages(initialTrip))
   const [draft, setDraft] = useState('')
@@ -56,9 +57,6 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   function updateTurn(id, change) {
     setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...change(m) } : m)))
   }
-
-  // Feed one event into a turn's planning progress (progress.js). Only real events move it.
-  const advance = (id, action) => updateTurn(id, (m) => ({ progress: progressReducer(m.progress, action) }))
 
   // The first send from Welcome: keep Welcome on screen for its exit, then show the chat. The request
   // starts at once; events arriving meanwhile are kept. Reduced motion: straight to the chat.
@@ -87,36 +85,16 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
     setDraft('')
     setStreaming(true)
     controller.current = new AbortController()
-    let answered = false
+    const signal = controller.current.signal
 
     try {
-      const events = await streamChat({ token, message, threadId: threadId.current, signal: controller.current.signal })
-      for await (const { event, data } of events) {
-        if (event === 'thread') threadId.current = data
-        else if (event === 'route') advance(turnId, { type: 'route', route: data }) // which stages to show
-        else if (event === 'step') {
-          updateTurn(turnId, (m) => ({ steps: [...m.steps, data] }))
-          advance(turnId, { type: 'step', text: data })
-        } else if (event === 'reply') {
-          answered = true
-          updateTurn(turnId, (m) => ({ text: m.text ? `${m.text}\n\n${data}` : data }))
-          advance(turnId, { type: 'end' })
-        } else if (event === 'candidates') updateTurn(turnId, () => ({ picks: data })) // picks + note, footnote, assumptions
-        else if (event === 'itinerary') {
-          updateTurn(turnId, () => ({ plan: data })) // each turn keeps its own plan
-          setShownPlanId(turnId) // a new plan replaces the one in the panel
-          advance(turnId, { type: 'end' })
-        }
-        else if (event === 'error') {
-          answered = true
-          updateTurn(turnId, () => ({ text: data, error: true }))
-          advance(turnId, { type: 'error' })
-        }
-      }
-      if (!answered) { // the stream just ended
-        updateTurn(turnId, () => ({ text: DROPPED, error: true }))
-        advance(turnId, { type: 'error' })
-      }
+      const events = demo ? replay(demo, { signal }) : await streamChat({ token, message, threadId: threadId.current, signal })
+      const answered = await runTurn(events, (item) => {
+        if (item.event === 'thread') threadId.current = item.data
+        updateTurn(turnId, (m) => applyEvent(m, item))
+        if (item.event === 'itinerary') setShownPlanId(turnId) // a new plan replaces the one in the panel
+      })
+      if (!answered) updateTurn(turnId, (m) => applyEvent(m, { event: 'error', data: DROPPED })) // the stream just ended
     } catch (error) {
       if (error.name === 'AbortError') return // we cancelled it; this chat is going away
       if (endsSession(error)) {
@@ -129,10 +107,12 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
         text = 'That chat belongs to another name, so this message starts a new chat. Send it again.'
       }
       // Any other failure keeps threadId: resending continues the same chat on the server.
-      // The daily limit isn't a fault, so it gets the amber info style instead of red.
-      const limit = error instanceof ApiError && error.status === 429
-      updateTurn(turnId, () => (limit ? { text, info: true } : { text, error: true }))
-      advance(turnId, { type: 'error' })
+      // The daily limit isn't a fault, so it gets the calm info card, not the error card with Try again.
+      const status = error instanceof ApiError ? error.status : 0
+      updateTurn(turnId, (m) => {
+        const failed = applyEvent(m, { event: 'error', data: text })
+        return status === 429 ? { ...failed, error: false, info: true } : { ...failed, status }
+      })
     } finally {
       // Runs after return too. If the chat was unmounted these updates are simply ignored.
       updateTurn(turnId, () => ({ pending: false }))
@@ -157,6 +137,14 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   // takes the trip panel. If it ends without an itinerary, shownPlanId never moved: the old plan returns.
   const turn = messages.findLast((m) => m.progress)
   const planRunning = Boolean(turn?.pending && turn.progress.route === 'plan')
+
+  // Dev replay: send the scenario's own message once. The timer (not a direct call) makes StrictMode's
+  // mount-unmount-mount in dev send it once, not twice.
+  useEffect(() => {
+    if (!demo) return
+    const timer = setTimeout(() => send(demo.message))
+    return () => clearTimeout(timer)
+  }, [demo]) // eslint-disable-line react-hooks/exhaustive-deps -- once per scenario, not on every send change
 
   // Put the cursor back in the box once a turn finishes.
   useEffect(() => {
@@ -191,7 +179,8 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
           <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
             <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
               <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}
-                onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} />
+                onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} onSend={send}
+                onRetry={() => send(lastUserText(messages))} />
               <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
                 disabled={streaming} inputRef={inputRef} />
             </div>

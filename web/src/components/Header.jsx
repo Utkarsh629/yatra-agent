@@ -44,9 +44,10 @@ export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewC
           <span className="sr-only">Signed in as </span>{name}
         </p>
         <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-        <button type="button" onClick={onOpenTrips} className={quietButton}>My trips</button>
+        {/* The dev replay (no account) leaves out My trips and Log out: both need the server. */}
+        {onOpenTrips && <button type="button" onClick={onOpenTrips} className={quietButton}>My trips</button>}
         <button type="button" onClick={onNewChat} className={quietButton}>New chat</button>
-        <button type="button" onClick={onLogOut} className={quietButton}>Log out</button>
+        {onLogOut && <button type="button" onClick={onLogOut} className={quietButton}>Log out</button>}
       </div>
     </header>
   )

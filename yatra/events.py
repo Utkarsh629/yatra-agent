@@ -48,6 +48,15 @@ def tool_step(name: str, args: dict) -> str:
     return f"Running {name}…"
 
 
+def candidates_payload(candidates: list, info: PickInfo) -> dict:
+    """The candidates event's data: each pick with its server-made money text, plus the reply's other pieces."""
+    return {
+        "picks": [{**c.model_dump(mode="json"), "cost_text": cost_text(c), "total_text": pick_total_text(c),
+                   "breakdown_text": pick_breakdown_text(c)} for c in candidates],
+        **info.model_dump(),  # note, footnote, assumptions: the same pieces as the reply text
+    }
+
+
 def itinerary_event(itinerary: Itinerary, problems: list[Problem], request: TripRequest | None = None) -> Event:
     """request: this turn's TripRequest, for the budget fields (None: they are None, and the UI hides them).
     Fields after "legs" were added for the boarding pass; trips saved before them lack them."""
@@ -104,12 +113,7 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
                 if isinstance(message, AIMessage):
                     yield event("reply", message.text)
             if node == "discovery" and update.get("candidates"):
-                info = update.get("pick_info") or PickInfo()
-                yield event("candidates", {
-                    "picks": [{**c.model_dump(mode="json"), "cost_text": cost_text(c), "total_text": pick_total_text(c),
-                               "breakdown_text": pick_breakdown_text(c)} for c in update["candidates"]],
-                    **info.model_dump(),  # note, footnote, assumptions: the same pieces as the reply text
-                })
+                yield event("candidates", candidates_payload(update["candidates"], update.get("pick_info") or PickInfo()))
             if node == "finalize" and best is not None:
                 yield itinerary_event(*best, request)
 

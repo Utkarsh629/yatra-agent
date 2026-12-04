@@ -49,15 +49,17 @@ export default function Welcome({ draft, onDraftChange, onSend, sending, inputRe
               </li>
             ))}
           </ul>
-          <p className="mt-3 text-center">
-            <span className="glass inline-block rounded-full px-3 py-1 text-sm text-muted">
-              Or{' '}
-              <button type="button" onClick={onOpenTrips}
-                className={`rounded-sm font-medium text-accent-text underline underline-offset-2 ${focusRing}`}>
-                open a saved trip
-              </button>
-            </span>
-          </p>
+          {onOpenTrips && (
+            <p className="mt-3 text-center">
+              <span className="glass inline-block rounded-full px-3 py-1 text-sm text-muted">
+                Or{' '}
+                <button type="button" onClick={onOpenTrips}
+                  className={`rounded-sm font-medium text-accent-text underline underline-offset-2 ${focusRing}`}>
+                  open a saved trip
+                </button>
+              </span>
+            </p>
+          )}
         </div>
       </div>
     </section>
