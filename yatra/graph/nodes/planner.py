@@ -43,36 +43,52 @@ The transport options from the earlier search are listed with it: choose from th
 The rules still apply:
 """
 
-# Shared by the Planner and planner_fix, so the two can never drift apart.
-RULES = """- Day 1 is the arrival day and day {days} is the departure day; both count in the {days} days.
+# Shared by the Planner and planner_fix, so the two can never drift apart. Static text only (the system
+# prompt): everything about this trip goes in TRIP_CONTEXT, sent last, so Groq's prompt cache (exact prefix
+# match) can reuse the system prompt and tool definitions across requests.
+RULES = """- Day 1 is the arrival day and the last day is the departure day; both count in the trip's days.
 - Day 1 starts no earlier than the chosen outbound option's "day1_starts_from" time (arrival plus
-  time to settle in). If that option has "overnight": true, day 1 has at most {light_max} activities.
+  time to settle in). If that option has "overnight": true, day 1 is a light day (limit under "This trip").
   If it has "late_arrival": true, day 1 has no activities (an empty list): the family arrives at night.
-- On day {days}, every activity ends by the chosen return option's "last_day_ends_by" (it leaves time for the
+- On the last day, every activity ends by the chosen return option's "last_day_ends_by" (it leaves time for the
   road to the station or airport and the train or flight home); never later than {cutoff}.
-- Don't list the journey as activities: arriving, departing, and transfers between {hubs} and
-  {destination} are already in the plan's transport. Plan only time at the destination. A sightseeing
-  ride (e.g. a heritage train) is fine as an activity on a middle day.
+- Don't list the journey as activities: arriving, departing, and transfers between the station or airport
+  and the destination (named under "This trip") are already in the plan's transport. Plan only time at the
+  destination. A sightseeing ride (e.g. a heritage train) is fine as an activity on a middle day.
 - A day trip out of town: the activity's start-end must include the drive there and back.
   Hill roads are slow: allow at most {road_kmph} km/h, so 40 km each way is close to 3 hours of driving.
 - Visit each place once: don't repeat an activity or a named place (a market, a road, a viewpoint)
   on another day. An easy stroll on the arrival or departure evening is fine.
 - Never state accessibility facts (wheelchair access, step-free, "flat", "no stairs", lifts) unless
   the destination notes say so. Describe the effort instead: "short walk", "mostly by car", "some steps".
-- Pace "{pace}": at most {max_activities} activities a day.
+- Keep to the pace limit under "This trip" (activities a day).
   Don't list meals, hotel check-in or rest as activities.
 - Times are 24-hour HH:MM, and activities on one day never overlap.
-{group_rules}- Never assume ages or needs the user didn't state. Destination notes about seniors or kids
+- Never assume ages or needs the user didn't state. Destination notes about seniors or kids
   apply only if such members are listed.
 - Notes are only tips specific to this trip; don't repeat these rules or say what the plan leaves out.
-- Use the destination notes; suggest only real places in or near {destination}.
+- Use the destination notes; suggest only real places in or near the destination.
 - Choose transport by copying an option id from the search results, for going and for coming back
   (the same id is fine). Use only option ids that appear in the tool results. Prefer options that
   fit the budget. Between two about equally good options, prefer the one without "runs" (it runs
   daily); a train with "runs" that is clearly better is fine. Never write prices.
+"""
+
+# The per-request part, sent as the last message before the conversation continues.
+TRIP_CONTEXT = """This trip:
+- {days} days: day 1 is the arrival day, day {days} is the departure day.
+- Pace "{pace}": at most {max_activities} activities a day; a light day 1 (overnight arrival) has at most {light_max} activities.
+- The journey's transfers are between {hubs} and {destination}.
+{group_rules}- {language_rule}
 
 Trip facts (JSON):
 {facts}"""
+
+
+def rules_text() -> str:
+    """The static rules: the same text for every trip (constants and data-file rates only)."""
+    return RULES.format(cutoff=LAST_DAY_ENDS_BY, road_kmph=round(load_rates().last_mile.hill_speed_kmph))
+
 
 FINAL_ASK = "Now write the final plan."
 
@@ -199,8 +215,9 @@ def find_destination(request: TripRequest) -> Destination | None:
     return destinations_by_name().get((request.destination or "").strip().lower())
 
 
-def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, list[str]]:
-    """The rules text (with trip facts) and the assumptions behind the defaults it applies."""
+def plan_setup(request: TripRequest, destination: Destination, language: str = "english") -> tuple[str, list[str]]:
+    """The trip context (this trip's numbers, member rules, language, facts) and the assumptions behind the
+    defaults it applies. The static rules are rules_text(), in the system prompt."""
     assumptions = []
     days = request.days
     if days is None:
@@ -214,14 +231,12 @@ def plan_setup(request: TripRequest, destination: Destination) -> tuple[str, lis
         assumptions.append("Starting city not given; transport not priced.")
 
     facts = trip_facts(request, destination, days, pace)
-    rules = RULES.format(
-        days=days, cutoff=LAST_DAY_ENDS_BY, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace],
-        light_max=light_day_limit(pace), road_kmph=round(load_rates().last_mile.hill_speed_kmph),
-        hubs=hub_names(destination),
-        group_rules=group_rules(request),
-        destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
+    context = TRIP_CONTEXT.format(
+        days=days, pace=pace, max_activities=MAX_ACTIVITIES_PER_DAY[pace], light_max=light_day_limit(pace),
+        hubs=hub_names(destination), destination=destination.name, group_rules=group_rules(request),
+        language_rule=language_rule(language), facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
     )
-    return rules, assumptions
+    return context, assumptions
 
 
 def hub_names(destination: Destination) -> str:
@@ -259,9 +274,9 @@ def planner(state: TripState) -> dict:
                 "itinerary": None, "planned_request": None}
 
     report_step(f"Planning your trip to {destination.name}…")
-    rules, assumptions = plan_setup(request, destination)
-    rules += "\n" + language_rule(state.get("language", "english"))
-    prompt = [SystemMessage(INTRO + SEARCH_STEP + rules), state["messages"][-1]]  # latest message keeps nuance
+    context, assumptions = plan_setup(request, destination, state.get("language", "english"))
+    # Static system prompt first, per-request content last (prompt caching). The latest message keeps nuance.
+    prompt = [SystemMessage(INTRO + SEARCH_STEP + rules_text()), state["messages"][-1], HumanMessage(context)]
     tools = tools_for(request)
 
     def add_missing(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -318,7 +333,7 @@ def planner_fix(state: TripState) -> dict:
     fails = [p.message for p in state.get("critique", []) if p.severity == "fail"]
     report_step(fix_step(fails))
     destination = find_destination(request)
-    rules, _ = plan_setup(request, destination)
+    context, _ = plan_setup(request, destination, state.get("language", "english"))
 
     current = PlannerDraft(
         outbound_option_id=itinerary.outbound.id if itinerary.outbound else None,
@@ -330,8 +345,7 @@ def planner_fix(state: TripState) -> dict:
         "plan": current.model_dump(),
         "transport_options": [for_model(option) for option in options],
     }
-    rules += "\n" + language_rule(state.get("language", "english"))
-    prompt = [SystemMessage(INTRO + FIX_STEP + rules),
+    prompt = [SystemMessage(INTRO + FIX_STEP + rules_text()), HumanMessage(context),
               HumanMessage(json.dumps(work, ensure_ascii=False, separators=(",", ":")))]
     try:
         # Whole-run fallback (one call here) rather than per call: it tells us which provider answered.

@@ -20,22 +20,21 @@ logger = logging.getLogger(__name__)
 
 REVIEW_MODEL = "lite"  # DESIGN: the review is a judgement call on a finished plan; Flash-Lite is enough
 
+# Static (the system prompt); the destination, trip and plan go in the last message (Groq prompt caching).
 REVIEW_INSTRUCTIONS = """You check a family trip plan for India for clear mistakes only.
 Report a finding only if it is clearly wrong, in one of these ways:
 - wrong for the season or weather of the travel month (see best and avoid months);
 - unsuitable for a listed member (e.g. a steep trek for someone with limited mobility, or a seafood or
   meat food tour that includes a veg or jain member);
-- a place that is not in or near {destination};
+- a place that is not in or near the destination;
 - travel within a day that cannot work in the time given;
 - an accessibility claim (wheelchair access, step-free, "flat", "no stairs", lifts) that the destination
-  notes below don't state.
-Report only concrete problems: one that contradicts the destination facts below, timing that cannot work,
+  notes don't state.
+Report only concrete problems: one that contradicts the destination facts, timing that cannot work,
 or a seasonal closure. Don't guess: if you would need "may", "likely", "usually" or "can be" to say it,
 leave it out. Don't comment on cost, transport choice, taste or style. Each finding names the day number
 and copies the activity title exactly. If the plan is fine, return an empty list.
-
-Destination and trip (JSON):
-{facts}"""
+The destination, trip and plan are in the last message as JSON."""
 
 
 class ReviewFinding(BaseModel):
@@ -87,10 +86,9 @@ def review(itinerary: Itinerary, request: TripRequest, destination: Destination)
         "days": [day.model_dump() for day in itinerary.days],
     }
     prompt = [
-        SystemMessage(REVIEW_INSTRUCTIONS.format(
-            destination=destination.name, facts=json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
-        )),
-        HumanMessage("Check the plan."),
+        SystemMessage(REVIEW_INSTRUCTIONS),
+        HumanMessage("Check the plan. Destination and trip (JSON):\n"
+                     + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))),
     ]
     try:
         result = get_structured(REVIEW_MODEL, Review).invoke(prompt)

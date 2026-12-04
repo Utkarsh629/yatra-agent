@@ -167,6 +167,11 @@ PROVIDER_ERRORS = {
 }
 
 
+# A single request bigger than the whole per-minute token limit: Groq answers 413 (checked live). Its own label,
+# since waiting can't fix it (the prompt is too big), unlike a rate limit.
+REQUEST_TOO_LARGE = re.compile(r"Error code: 413\b|Request too large", re.I)
+
+
 def degraded_event(message: str, error_type: str, error_text: str) -> dict | None:
     """A degradation from one log_failure() warning, or None. Only provider errors count: an unusable model
     reply is the model's own result and is scored as it is."""
@@ -174,7 +179,10 @@ def degraded_event(message: str, error_type: str, error_text: str) -> dict | Non
     event = next((name for template, name in DEGRADATIONS.items() if message.startswith(template.split("{")[0])), None)
     if event is None or error_type not in PROVIDER_ERRORS:
         return None
-    return {"event": event, "error": f"{error_type}: {error_text}"[:200]}
+    error = f"{error_type}: {error_text}"[:200]
+    if REQUEST_TOO_LARGE.search(error_text):
+        return {"event": "request_too_large", "step": event, "error": error}  # step: what was skipped
+    return {"event": event, "error": error}
 
 
 def critic_findings(problems: list[Problem]) -> list[dict]:
@@ -430,13 +438,23 @@ def audit_flagged(row: dict, audit: list[AuditEntry]) -> bool:
                and numbers & set((e.number or "").split("/")) for e in audit)
 
 
+def tokens_text(metrics: list[dict]) -> str:
+    """"12,300 / 2,100 / 8,000 (65%)": input / output / cached, with cached as a share of input."""
+    tokens_in, tokens_out = sum(m["tokens_in"] for m in metrics), sum(m["tokens_out"] for m in metrics)
+    if any("tokens_cached" not in m for m in metrics):  # rows from before cached tokens were recorded
+        return f"{tokens_in:,} / {tokens_out:,} / –"
+    cached = sum(m["tokens_cached"] for m in metrics)
+    share = f" ({cached / tokens_in:.0%})" if tokens_in else ""
+    return f"{tokens_in:,} / {tokens_out:,} / {cached:,}{share}"
+
+
 def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = None) -> str:
     """rows: {case_id, system, metrics}. A row with an error counts as not passed.
     audit: hand-checked baseline trains; their tally is printed when there are any."""
     cases = sorted({r["case_id"] for r in rows})
     out = [f"## {header} · n={len(cases)}, single run", "",
            "| system | passed | clean (passed, no open review) | degraded (excluded from rates) | unresolved review | correct route | over budget (max) | grounding: unverified legs | fares off: curated / vs estimate | unverified text mentions | repeats | avg fixes (Planner cases) | "
-           "avg latency s | tokens in / out | errors |",
+           "avg latency s | tokens in / out / cached | errors |",
            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for system in sorted({r["system"] for r in rows}):
         ms = [r["metrics"] for r in rows if r["system"] == system]
@@ -457,7 +475,7 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
             str(sum(m["repeats"] > 0 for m in ok)),
             f"{sum(fixes) / len(fixes):.1f}" if fixes else "–",
             f"{sum(m['latency_s'] for m in ok) / len(ok):.1f}" if ok else "–",
-            f"{sum(m['tokens_in'] for m in ok):,} / {sum(m['tokens_out'] for m in ok):,}",
+            tokens_text(ok),
             str(len(ms) - len(ok)),
         ]) + " |")
     baseline = [r for r in rows if r["system"] == "baseline"]
@@ -466,7 +484,7 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
         out += ["", f"baseline audit-adjusted pass: {adjusted}/{len(baseline)} (passes whose plan names no train the "
                     "manual audit marks mislabelled or invented; unaudited legs, e.g. flights, are not adjusted)"]
     out += ["", "| case | system | passed | clean | degraded | review open | route | over budget min / max | unverified legs | fares off curated / est. | text mentions | repeats | fixes | "
-                "failed checks per critic attempt | latency s | tokens | error |",
+                "failed checks per critic attempt | latency s | tokens in / out / cached | error |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in sorted(rows, key=lambda r: (r["case_id"], r["system"])):
         m = r["metrics"]
@@ -480,7 +498,7 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
                    f"{'Y' if m['over_budget_min'] else 'N'} / {'Y' if m['over_budget_max'] else 'N'} | "
                    f"{total([m], 'unverified_legs')} | {total([m], 'unverified_fares')} / {total([m], 'unchecked_fares')} | "
                    f"{total([m], 'unverified_text_mentions')} | {m['repeats']} | {m['critic_fixes_used'] if m['critic_fixes_used'] is not None else ''} | "
-                   f"{failed_checks_text(m.get('critic_attempts', []))} | {m['latency_s']:.1f} | {m['tokens_in'] + m['tokens_out']:,} | |")
+                   f"{failed_checks_text(m.get('critic_attempts', []))} | {m['latency_s']:.1f} | {tokens_text([m])} | |")
     out += ["", "Notes:",
             "- Grounding (unverified legs) is reported, not part of `passed`: our data has at most one curated train "
             "per route, and yatra only ever uses our data, so yatra is grounded by construction. Unverified = not "
@@ -490,13 +508,16 @@ def summarize(rows: list[dict], header: str, audit: list[AuditEntry] | None = No
             *([f"- Baseline rows copied from run {', '.join(sorted(copied))} (not re-run; same cases and audit)."]
               if (copied := {r["metrics"]["copied_from"] for r in rows if r["metrics"].get("copied_from")}) else []),
             "- Degraded rows (a fix or review skipped, or a provider switch, on a provider error) are listed but left "
-            "out of the passed and clean rates; resume re-runs them.",
+            "out of the passed and clean rates; resume re-runs them. request_too_large = one request was bigger than "
+            "the provider's per-minute token limit (Groq 413): shrink the prompt, waiting won't help.",
             "- `passed` counts code checks only; `clean` = passed and no LLM-review finding still open on the shown plan "
             "(yatra only: the baseline has no review, so its clean is –).",
             "- Unverified text mentions (trains or flights named in titles/notes that no leg covers) still fail `passed`.",
             "- over budget uses the plan's total; yatra gives a range (min/max fares), `passed` uses max. A yatra total "
             "that excludes an unpriced leg understates the cost (see cost_excludes).",
             "- Tokens include LLM-cache replays, so they show a run's uncached cost; latency of cached runs is not real.",
+            "- Cached = input tokens the provider served from its prompt cache (part of in; Groq bills them at half "
+            "price). – = rows stored before cached tokens were recorded.",
             "- Baseline = one structured call, same model, no tools; it may decline via cannot_plan_reason."]
     if audit:
         tally = Counter(e.verdict for e in audit)

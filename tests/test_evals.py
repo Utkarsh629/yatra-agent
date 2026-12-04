@@ -368,6 +368,16 @@ def test_degraded_event(message, error_type, event):
     assert (found or {}).get("event") == event
 
 
+@pytest.mark.parametrize("error_text, event", [
+    ("Error code: 413 - {'error': {'message': 'Request too large for model `openai/gpt-oss-120b` ...", "request_too_large"),
+    ("Error code: 429 - {'error': {'message': 'Rate limit reached ... tokens per minute (TPM)", "review_unavailable"),
+])
+def test_a_request_too_large_gets_its_own_label_and_keeps_the_step(error_text, event):
+    found = degraded_event("Sense review failed; continuing without it", "APIStatusError", error_text)
+    assert found["event"] == event
+    assert found.get("step", "review_unavailable") == "review_unavailable"
+
+
 @pytest.mark.parametrize("error, event", [
     *[(e, "review_unavailable") for e in GROQ_DOWN_ERRORS],  # what ChatGroq really raises: a skipped step
     *[(e, None) for e in BAD_REPLY_ERRORS],  # the model's own result, scored as it is
@@ -476,3 +486,37 @@ def test_every_degradation_the_app_logs_is_one_the_evals_detect(fake_llm):
     assert set(paths) == set(DEGRADATIONS.values())  # a new degradation needs a path here
     for event, run in paths.items():
         assert degraded_events_from(run) == [event], event
+
+
+# ---- pacing (run 20261203-23a680 skipped planner_fix and the review on per-minute 429s) ----
+
+def test_eval_env_turns_on_patient_retries(monkeypatch):
+    import os
+    monkeypatch.setattr(os, "environ", dict(os.environ))  # configure_env writes os.environ: keep it to this test
+    for name in ("LLM_PROVIDER", "LLM_CACHE", "LLM_RETRY_MODE"):
+        os.environ.pop(name, None)
+    from yatra.llm import patient
+    assert not patient()  # production default: fail fast
+    load_runner().configure_env("groq")
+    assert (os.environ["LLM_PROVIDER"], os.environ["LLM_CACHE"]) == ("groq", "true")
+    assert patient()
+
+
+@pytest.mark.parametrize("pause_s, waits", [(60.0, [60.0, 60.0]), (0.0, [])])
+def test_pacer_pauses_before_every_run_but_the_first(pause_s, waits):
+    slept = []
+    before_run = load_runner().pacer(pause_s, sleep=slept.append)
+    for _ in range(3):
+        before_run()
+    assert slept == waits
+
+
+def test_summary_shows_input_output_and_cached_tokens():
+    from yatra.evals import tokens_text
+    new = {"tokens_in": 10_000, "tokens_out": 1_500, "tokens_cached": 6_000}
+    assert tokens_text([new]) == "10,000 / 1,500 / 6,000 (60%)"
+    assert tokens_text([new, {**new, "tokens_cached": 0}]) == "20,000 / 3,000 / 6,000 (30%)"
+    assert tokens_text([{"tokens_in": 5, "tokens_out": 1}]) == "5 / 1 / –"  # a row from before cached was recorded
+    extra = {"latency_s": 1.0, "error": None, **new}
+    text = summarize([{"case_id": "a", "system": "baseline", "metrics": {**score(case(), baseline_outcome(case(), plan())), **extra}}], "t")
+    assert "tokens in / out / cached" in text and "| 10,000 / 1,500 / 6,000 (60%) |" in text

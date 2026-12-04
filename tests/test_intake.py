@@ -42,8 +42,8 @@ def test_invalid_request_rejected(bad):
 
 def test_prompt_carries_previous_request_and_today():
     prompt = build_prompt(TripRequest(destination="Goa"), [HumanMessage("make it 5 days")], date(2026, 12, 1))
-    assert '"destination":"Goa"' in prompt[0].content
-    assert "Today is 2026-12-01" in prompt[0].content
+    assert '"destination":"Goa"' in prompt[-1].content  # this turn's context goes last (prompt caching)
+    assert "Today is 2026-12-01" in prompt[-1].content
     assert prompt[1].content == "make it 5 days"
 
 

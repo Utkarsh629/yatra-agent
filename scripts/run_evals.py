@@ -33,6 +33,11 @@ from yatra.llm import DAILY_QUOTA, PROVIDERS, get_structured, invoke_with_feedba
 
 RATE_LIMIT_RETRIES = 3
 DEFAULT_WAIT_S = 60.0  # when the error has no retry-after header
+# Evals only: a per-minute Groq 429 is retried patiently inside the call (yatra.llm.PatientTransport: up to 5
+# retries, each at least 12 s, 75 s per call), so planner_fix and the sense review run instead of being
+# skipped. Production keeps the fast mode: one SDK retry, 10 s cap, then the next provider.
+EVAL_RETRY_MODE = "patient"
+DEFAULT_PAUSE_S = 60.0  # between runs, so each starts with a fresh per-minute token budget
 
 
 class DailyQuotaExceeded(Exception):
@@ -43,6 +48,28 @@ def git_sha() -> str:
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
     return f"{sha}-dirty" if dirty else sha
+
+
+def configure_env(provider: str) -> None:
+    """Read by yatra.llm on every call."""
+    os.environ["LLM_PROVIDER"] = provider
+    os.environ["LLM_CACHE"] = "true"
+    os.environ["LLM_RETRY_MODE"] = EVAL_RETRY_MODE
+
+
+def pacer(pause_s: float, sleep=time.sleep):
+    """Returns before_run(): call it before each run; it waits pause_s before every run but the first.
+    sleep is a parameter so tests don't wait."""
+    first = True
+
+    def before_run() -> None:
+        nonlocal first
+        if not first and pause_s > 0:
+            print(f"    pausing {pause_s:.0f}s for a fresh per-minute budget", flush=True)
+            sleep(pause_s)
+        first = False
+
+    return before_run
 
 
 def retry_after_s(error: BaseException) -> float:
@@ -172,7 +199,9 @@ def run_case(case: Case, system: str) -> tuple[dict, str | None]:
         return {"error": f"{type(error).__name__}: {lines[0][:300] if lines else ''}", "passed": False}, None
     tokens = usage.usage_metadata.values()
     metrics = {**score(case, outcome), "latency_s": round(latency, 2), "error": None,
-               "tokens_in": sum(t["input_tokens"] for t in tokens), "tokens_out": sum(t["output_tokens"] for t in tokens)}
+               "tokens_in": sum(t["input_tokens"] for t in tokens), "tokens_out": sum(t["output_tokens"] for t in tokens),
+               # Part of tokens_in served from the provider's prompt cache (Groq: prompt_tokens_details.cached_tokens).
+               "tokens_cached": sum(t.get("input_token_details", {}).get("cache_read") or 0 for t in tokens)}
     return metrics, ",".join(sorted(usage.usage_metadata)) or None
 
 
@@ -183,12 +212,13 @@ def main() -> None:
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
                         help="default groq: one provider, so a 429 can't silently switch models mid-run")
     parser.add_argument("--run-id", help="resume this run: cases already stored without an error are skipped")
+    parser.add_argument("--pause-s", type=float, default=DEFAULT_PAUSE_S,
+                        help=f"seconds to wait between runs (default {DEFAULT_PAUSE_S:.0f}; 0 = none)")
     parser.add_argument("--copy-baseline-from", metavar="RUN_ID",
                         help="copy this run's baseline rows into the run instead of re-running the baseline")
     args = parser.parse_args()
 
-    os.environ["LLM_PROVIDER"] = args.provider  # read by get_models on every call
-    os.environ["LLM_CACHE"] = "true"
+    configure_env(args.provider)
     setup_logging()
 
     cases = load_cases()
@@ -211,12 +241,14 @@ def main() -> None:
         done = {(c, s) for c, s in conn.execute(
             "SELECT case_id, system FROM eval_runs WHERE run_id = %s AND metrics->>'error' IS NULL "
             "AND jsonb_array_length(COALESCE(metrics->'degraded', '[]')) = 0", (run_id,))}  # degraded: run again
+        before_run = pacer(args.pause_s)
         try:
             for case in cases:
                 for system in systems:
                     if (case.id, system) in done:
                         print(f"  {case.id} / {system}: done earlier, skipped")
                         continue
+                    before_run()  # skipped (done earlier) runs used no quota: no pause for them
                     print(f"  {case.id} / {system}…", flush=True)
                     metrics, model = run_case(case, system)
                     with conn.transaction():  # replace an earlier errored row for this case

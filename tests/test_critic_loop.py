@@ -154,7 +154,7 @@ def test_fix_sees_problems_and_every_saved_option_and_gets_the_real_fare(fake_ll
     state = state_for(draft(), critique=[fail("budget", "Over budget: choose cheaper transport.")], attempts=0)
     result = planner_fix(state)
 
-    sent = prompts[0][1].content  # the HumanMessage with the work to fix
+    sent = prompts[0][-1].content  # the HumanMessage with the work to fix (after the trip context)
     assert "Over budget: choose cheaper transport." in sent
     assert all(option.id in sent for option in OPTIONS)
     assert result["itinerary"].outbound.fare_min_inr == SL.fare_min_inr  # the tool's fare, from the saved list

@@ -21,7 +21,7 @@ from langchain_core.exceptions import (
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
 # Private, but it is the exact list langchain-groq checks: using it keeps our check in step with the
@@ -57,7 +57,17 @@ FALLBACK_ERRORS = (
 # timeout at all (google-genai passes timeout=None to httpx) and Groq waited up to 60 s per retry-after.
 PROVIDER_TIMEOUT_S = 45.0  # per HTTP request
 GROQ_RETRIES = 1  # SDK retries after the first attempt (SDK default 2)
-GROQ_MAX_RETRY_AFTER_S = 10.0  # the SDK honours retry-after up to 60 s; longer than this, fall back instead
+# The SDK honours retry-after up to 60 s; longer than this cap, it retries sooner and we fall back instead.
+# Production fails fast (10 s); the eval runner sets 60 so a per-minute 429 waits inside the call
+# rather than skipping planner_fix or the sense review.
+DEFAULT_MAX_RETRY_WAIT_S = 10.0
+
+
+def max_retry_wait_s() -> float:
+    """Read on every 429 (not at import), so scripts/run_evals.py can raise it before the first call."""
+    return float(os.getenv("LLM_MAX_RETRY_WAIT_S") or DEFAULT_MAX_RETRY_WAIT_S)
+
+
 # A quota that resets tomorrow: retrying is pointless. Groq: "tokens per day (TPD)"; Gemini: "...PerDay...".
 DAILY_QUOTA = re.compile(r"per day|PerDay|\bTPD\b|\bRPD\b", re.I)
 # langchain-google-genai's max_retries is the total attempts (1 = no retry): 2 = one retry. Once the daily
@@ -101,7 +111,8 @@ def groq_retry_policy(response: httpx.Response) -> None:
         if DAILY_QUOTA.search(response.text):
             response.headers["x-should-retry"] = "false"
             return
-    for name, cap in (("retry-after", GROQ_MAX_RETRY_AFTER_S), ("retry-after-ms", GROQ_MAX_RETRY_AFTER_S * 1000)):
+    cap_s = max_retry_wait_s()
+    for name, cap in (("retry-after", cap_s), ("retry-after-ms", cap_s * 1000)):
         value = response.headers.get(name)
         if value is None:
             continue
@@ -113,9 +124,60 @@ def groq_retry_policy(response: httpx.Response) -> None:
             response.headers[name] = str(cap)
 
 
+# LLM_RETRY_MODE=patient (set by scripts/run_evals.py): a per-minute (TPM) Groq 429 is retried in the
+# transport, waiting max(retry-after, 12 s) each time, up to 5 retries and 75 s per call. Groq's TPM
+# retry-after is a few seconds, so the SDK's one retry (any mode) landed in the same exhausted minute and the
+# call gave up: planner_fix and the review were skipped in eval 20261204-9f30bb. Production ("fast", the
+# default) keeps the SDK's single retry and the 10 s cap: fall back to the next provider instead of waiting.
+PATIENT_RETRIES = 5
+PATIENT_MIN_WAIT_S = 12.0
+PATIENT_BUDGET_S = 75.0
+
+
+def patient() -> bool:
+    return os.getenv("LLM_RETRY_MODE", "fast") == "patient"  # read per request: run_evals sets it at start
+
+
+class PatientTransport(httpx.HTTPTransport):
+    """Retries a per-minute 429 inside one SDK attempt (patient mode only). A daily-quota 429 or any other
+    response passes straight up. clock and sleep are class attributes so tests can run on a fake clock."""
+
+    clock = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        start, retries = self.clock(), 0
+        while True:
+            response = super().handle_request(request)
+            if response.status_code != 429 or not patient():
+                return response
+            response.read()
+            if DAILY_QUOTA.search(response.text):
+                return response  # groq_retry_policy marks it not retryable: fall back or stop the run
+            wait = max(retry_after_header_s(response), PATIENT_MIN_WAIT_S)
+            if retries == PATIENT_RETRIES or self.clock() - start + wait > PATIENT_BUDGET_S:
+                logger.warning("Groq per-minute limit: giving up after %d retries, %.0fs", retries, self.clock() - start)
+                response.headers["x-should-retry"] = "false"  # the budget is spent: no extra SDK retry
+                return response
+            retries += 1
+            logger.warning("Groq per-minute limit (429): waiting %.0fs, retry %d/%d", wait, retries, PATIENT_RETRIES)
+            response.close()
+            self.sleep(wait)
+
+
+def retry_after_header_s(response: httpx.Response) -> float:
+    """Groq's retry-after in seconds (retry-after-ms first: it is the more precise); 0 when absent or unreadable."""
+    for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+        try:
+            return float(response.headers[name]) * scale
+        except (KeyError, ValueError):
+            continue
+    return 0.0
+
+
 @cache  # one connection pool per process: get_models builds a new ChatGroq on every call
 def _groq_http_client() -> httpx.Client:
-    return httpx.Client(event_hooks={"response": [groq_retry_policy]})
+    return httpx.Client(transport=PatientTransport(), event_hooks={"response": [groq_retry_policy]})
 
 
 def get_models(kind: Literal["flash", "lite"]) -> dict[str, BaseChatModel]:
@@ -170,13 +232,49 @@ def get_llm(kind: Literal["flash", "lite"]) -> Runnable:
     return primary.with_fallbacks(fallbacks, exceptions_to_handle=FALLBACK_ERRORS)
 
 
+# Groq structured answers: gpt-oss's reasoning tokens count against max_completion_tokens, and with no
+# limit set (Groq's server default) and default (medium) reasoning a PlannerDraft was cut off in eval
+# 20261203-23a680: 400 json_validate_failed, "max completion tokens reached before generating a valid
+# document". Groq charges the per-minute budget for tokens used, not for this limit (checked live), so a
+# high limit costs nothing unless the answer needs it.
+GROQ_STRUCTURED_MAX_TOKENS = 8192
+GROQ_STRUCTURED_RETRY_MAX_TOKENS = 16384  # one retry after a cut-off answer
+GROQ_STRUCTURED_REASONING = "low"  # the thinking happened in the tool loop; this step writes JSON
+TRUNCATED = "max completion tokens reached"
+
+
+def is_truncated(error: BaseException) -> bool:
+    """A Groq answer cut off by max_completion_tokens (the text sits in the 400's failed_generation)."""
+    return isinstance(error, groq.BadRequestError) and TRUNCATED in str(error)
+
+
 def structured(provider: str, model: BaseChatModel, schema: type[BaseModel]) -> Runnable:
     """Structured output, done the way each provider handles best.
     Groq's default (a forced tool call) sometimes answers in plain JSON instead and fails with
-    tool_use_failed; strict json_schema uses constrained decoding, so the reply always fits the schema."""
-    if provider == "groq":
-        return model.with_structured_output(schema, method="json_schema", strict=True)
-    return model.with_structured_output(schema)
+    tool_use_failed; strict json_schema uses constrained decoding, so the reply always fits the schema.
+    Groq also gets an explicit output limit and low reasoning, and a cut-off answer is retried once with
+    a higher limit (resending the same limit would be cut off again)."""
+    if provider != "groq":
+        return model.with_structured_output(schema)
+
+    def with_limit(max_tokens: int) -> Runnable:
+        # model_copy keeps the shared HTTP client; ChatGroq reads these two fields on every request.
+        limited = model.model_copy(update={"max_tokens": max_tokens, "reasoning_effort": GROQ_STRUCTURED_REASONING})
+        return limited.with_structured_output(schema, method="json_schema", strict=True)
+
+    normal, roomy = with_limit(GROQ_STRUCTURED_MAX_TOKENS), with_limit(GROQ_STRUCTURED_RETRY_MAX_TOKENS)
+
+    def invoke(messages, config):
+        try:
+            return normal.invoke(messages, config)
+        except groq.BadRequestError as error:
+            if not is_truncated(error):
+                raise
+            logger.warning("%s answer cut off at %d tokens; retrying once with %d", schema.__name__,
+                           GROQ_STRUCTURED_MAX_TOKENS, GROQ_STRUCTURED_RETRY_MAX_TOKENS)
+            return roomy.invoke(messages, config)
+
+    return RunnableLambda(invoke, name=f"{schema.__name__} (groq structured)")
 
 
 def get_structured(kind: Literal["flash", "lite"], schema: type[BaseModel]) -> Runnable:
@@ -209,7 +307,8 @@ def invoke_with_feedback(runnable: Runnable, messages: list, attempts: int, conf
         try:
             return runnable.invoke(messages, config=config)
         except Exception as error:
-            if attempt == attempts or not is_bad_generation(error):
+            # A cut-off answer was already retried with a higher limit (structured); feedback can't shorten it.
+            if attempt == attempts or not is_bad_generation(error) or is_truncated(error):
                 raise
             # LangChain's parse error quotes the whole completion before "Got:"; keep just the reason.
             reason = str(error).split(". Got: ", 1)[-1][:RETRY_ERROR_CHARS]

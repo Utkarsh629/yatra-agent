@@ -236,7 +236,7 @@ def test_discovery_restarts_whole_run_on_groq_when_gemini_fails_mid_loop(monkeyp
         "groq": FakeLLM(reply=groq_reply, structured=pick_ooty),
     })
     result = discovery({"messages": [HumanMessage("hills")], "request": TripRequest(group_size=4)})
-    assert len(groq_prompts[0]) == 2  # Groq started fresh: system prompt + user message, nothing from Gemini
+    assert len(groq_prompts[0]) == 3  # Groq started fresh: system, user message, trip context; nothing from Gemini
     assert [c.name for c in result["candidates"]] == ["Ooty"]
 
 

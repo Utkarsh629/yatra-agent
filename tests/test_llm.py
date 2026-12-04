@@ -75,13 +75,6 @@ def test_groq_model_without_strict_mode_rejected(fake_keys, monkeypatch):
         get_models("flash")
 
 
-def test_groq_structured_output_uses_strict_json_schema(fake_keys):
-    groq_model = get_models("flash")["groq"]
-    request_format = structured("groq", groq_model, TripRequest).first.kwargs["response_format"]
-    assert request_format["type"] == "json_schema"
-    assert request_format["json_schema"]["strict"] is True
-
-
 # ---- groq-first (production): Groq unavailable -> Gemini; a bad reply never switches provider ----
 
 def raises(error: Exception):

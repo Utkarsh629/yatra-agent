@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from yatra.agents import run_agent_to_schema, run_with_fallback
@@ -23,14 +23,17 @@ DISCOVERY_MODEL = "flash"  # DESIGN: agents use Flash
 MAX_TOOL_CALLS = 3
 MAX_PICKS = 4
 
-INSTRUCTIONS = """You help an Indian family or friend group choose where to travel.
-Use the search_destinations tool, starting with the trip facts below as filters.
+# Static (the system prompt): per-request content goes in TRIP_CONTEXT, sent last, so Groq's prompt cache
+# (exact prefix match) can reuse the system prompt and the tool definition across requests.
+INSTRUCTIONS = f"""You help an Indian family or friend group choose where to travel.
+Use the search_destinations tool, starting with the trip facts in the last message as filters.
 If a search returns nothing, you may search again without the type or month filter (say so in your
-note), but never raise or drop the budget. At most {max_calls} searches.
+note), but never raise or drop the budget. At most {MAX_TOOL_CALLS} searches.
 Then choose the best 3-4 results for THIS group, best first, and explain each in one or two sentences.
 Use only facts from the search results. Never write prices or amounts: code shows the cost next
-to each pick. Never suggest a place that is not in the results.
-{group_rule}
+to each pick. Never suggest a place that is not in the results."""
+
+TRIP_CONTEXT = """{group_rule}
 {language_rule}
 
 Trip facts (JSON):
@@ -196,11 +199,10 @@ def discovery(state: TripState) -> dict:
 
     # The latest user message keeps nuance the extracted facts may miss.
     prompt = [
-        SystemMessage(INSTRUCTIONS.format(
-            max_calls=MAX_TOOL_CALLS, group_rule=group_rule(request), facts=json.dumps(facts, ensure_ascii=False),
-            language_rule=language_rule(language),
-        )),
+        SystemMessage(INSTRUCTIONS),
         state["messages"][-1],
+        HumanMessage(TRIP_CONTEXT.format(group_rule=group_rule(request), language_rule=language_rule(language),
+                                         facts=json.dumps(facts, ensure_ascii=False))),
     ]
     search_tool = make_search_tool(request)  # origin and transport fixed in code, not by the LLM
     # Whole-run fallback (see run_with_fallback): a failed provider restarts from the original prompt.

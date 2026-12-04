@@ -3,7 +3,7 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
 from yatra.graph.nodes import planner as planner_module
-from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_setup, plan_unchanged, \
+from yatra.graph.nodes.planner import UNCHANGED_REPLY, format_itinerary, plan_setup, plan_unchanged, rules_text, \
     planner, tools_for, unknown_destination_reply
 from yatra.graph.router import decide_route
 from yatra.itinerary import MAX_ACTIVITIES_PER_DAY, Activity, DayPlan, PlannerDraft, leg_text
@@ -166,7 +166,8 @@ def test_prompt_states_rules_and_the_critics_pace_limit(fake_llm):
     fake_llm(planner_module, reply=reply, structured=lambda prompt: two_day_draft(None, None))
     run_planner(SHIMLA_TRIP.model_copy(update={"pace": "relaxed"}))
     system = prompts[0][0].content
-    assert f"at most {MAX_ACTIVITIES_PER_DAY['relaxed']} activities a day" in system  # same number the Critic uses
+    context = next(m.content for m in prompts[0] if m.content.startswith("This trip:"))
+    assert f"at most {MAX_ACTIVITIES_PER_DAY['relaxed']} activities a day" in context  # same number the Critic uses
     assert "Don't list the journey as activities" in system
     assert "Use only option ids that appear in the tool results" in system
 
@@ -217,8 +218,8 @@ def test_real_plan_delhi_to_shimla(monkeypatch):
 # ---- prompt rules: member rules only for needs the user stated ----
 
 def rules_only(request: TripRequest) -> str:
-    rules, _ = plan_setup(request, destinations_by_name()["goa"])
-    return rules.split("Trip facts")[0].lower()  # the facts hold destination notes, which may say "veg"
+    context, _ = plan_setup(request, destinations_by_name()["goa"])
+    return (rules_text() + context).split("Trip facts")[0].lower()  # the facts hold destination notes, which may say "veg"
 
 
 def test_no_members_means_no_mobility_or_diet_rules():
@@ -280,7 +281,7 @@ def test_prompt_states_the_day_one_limits_as_numbers(pace, light_max):
     rules = rules_only(TripRequest(destination="Goa", days=4, group_size=4, pace=pace))
     assert '"day1_starts_from"' in rules  # each option carries its own start time (see test_critic)
     assert '"late_arrival": true, day 1 has no activities' in rules
-    assert f"day 1 has at most {light_max} activities" in rules
+    assert f"a light day 1 (overnight arrival) has at most {light_max} activities" in rules
 
 
 def test_rules_cover_repeats_access_claims_and_hill_road_time():
@@ -291,7 +292,7 @@ def test_rules_cover_repeats_access_claims_and_hill_road_time():
 
 
 def test_rules_say_the_journey_is_not_an_activity_and_name_the_hub():
-    rules, _ = plan_setup(TripRequest(origin="Delhi", destination="Shimla", days=4, group_size=4),
-                          destinations_by_name()["shimla"])
-    assert "don't list the journey as activities" in rules.lower()
-    assert "transfers between Kalka or Chandigarh and\n  Shimla" in rules  # the hub names, not a placeholder
+    context, _ = plan_setup(TripRequest(origin="Delhi", destination="Shimla", days=4, group_size=4),
+                            destinations_by_name()["shimla"])
+    assert "don't list the journey as activities" in rules_text().lower()
+    assert "transfers are between Kalka or Chandigarh and Shimla" in context  # the hub names, not a placeholder

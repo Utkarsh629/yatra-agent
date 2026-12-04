@@ -4,7 +4,7 @@ import logging
 import re
 from datetime import date
 
-from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 
 from yatra.graph.state import TripState
 from yatra.language import reply_language
@@ -18,9 +18,8 @@ MAX_ATTEMPTS = 2  # first try + one retry on unparseable output
 
 INSTRUCTIONS = """You extract trip details for an Indian travel planner.
 Messages may be in English, Hindi or Hinglish ("Goa jaana hai 4 din" = wants to go to Goa for 4 days).
-Today is {today}.
-
-The details known so far are below as JSON. Return the FULL updated request:
+The last message is not from the user: it gives today's date and the details known so far as JSON.
+Return the FULL updated request:
 - keep earlier values unless the user changes or removes them;
 - set a field to null if the user takes it back (e.g. "no budget limit");
 - never guess: leave a field null if the user hasn't said it.
@@ -40,15 +39,14 @@ Rules:
   vibe holds what they want in their own words ("kuch shanti wali jagah" = somewhere peaceful).
 - Month is a number 1-12. Resolve "next month" or a date using today's date.
 - Add a member only for a person the user describes (e.g. "Dad can't walk much" = senior with
-  limited mobility). Set group_size only if the number of people is clear.
-
-Known so far:
-{previous}"""
+  limited mobility). Set group_size only if the number of people is clear."""
 
 
 def build_prompt(previous: TripRequest, messages: list[AnyMessage], today: date) -> list[AnyMessage]:
-    system = INSTRUCTIONS.format(today=today.isoformat(), previous=previous.model_dump_json())
-    return [SystemMessage(system), *messages]  # *messages unpacks the list into this one
+    """Static instructions first, then the chat, then this turn's context: the system prompt and the earlier
+    turns stay an exact prefix across a chat's turns, which Groq's prompt cache needs."""
+    context = HumanMessage(f"Today is {today.isoformat()}.\nKnown so far:\n{previous.model_dump_json()}")
+    return [SystemMessage(INSTRUCTIONS), *messages, context]  # *messages unpacks the list into this one
 
 
 DAYS_PHRASE = re.compile(r"\b(\d{1,2})\s*-?\s*(?:days?|din|दिन)(?!\w)", re.IGNORECASE)

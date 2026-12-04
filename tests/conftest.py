@@ -26,6 +26,9 @@ class FakeLLM:
     def bind_tools(self, tools):
         return self  # the fake's replies already decide which tools get called
 
+    def model_copy(self, update=None):
+        return self  # Groq's structured() sets an output limit and reasoning effort on a copy; the fake has neither
+
     def invoke(self, prompt):
         return self.reply(prompt)
 
