@@ -1,7 +1,8 @@
 """Saved trips (F10): one per chat, upserted each time a plan is finalized, so a re-plan replaces it.
 
-Stores the streamed itinerary event's own JSON (itinerary + problems). Reading rebuilds the event with
-itinerary_event(), so a saved trip has the same shape as a live one and cost text still comes from Python.
+Stores the streamed itinerary event's own JSON (itinerary + problems) and the trip request. Reading rebuilds the
+event with itinerary_event(), so a saved trip has the same shape as a live one and cost text still comes from Python;
+a trip saved before a field existed gets it too (a row without a request has no budget fields).
 Two stores with the same methods, like usage.py: Postgres for the real app, a dict for FAKE_GRAPH mode.
 """
 
@@ -16,17 +17,19 @@ from psycopg_pool import ConnectionPool
 from yatra.critic import Problem
 from yatra.events import itinerary_event
 from yatra.itinerary import Itinerary
+from yatra.models import TripRequest
 
 logger = logging.getLogger(__name__)
 
 LIST_LIMIT = 50
 
 
-def to_plan(itinerary: dict, problems: list[dict]) -> dict[str, Any]:
-    """Stored JSON -> the itinerary event's data (itinerary, problems, unfixable, cost_text).
+def to_plan(itinerary: dict, problems: list[dict], request: dict | None = None) -> dict[str, Any]:
+    """Stored JSON -> the itinerary event's data (itinerary, problems, unfixable, cost_text, budget fields).
     shortcut: an old row that no longer fits the Itinerary model raises (a 500); add a migration or
     skip such rows if the model changes after people have saved trips."""
-    return itinerary_event(Itinerary.model_validate(itinerary), [Problem.model_validate(p) for p in problems])["data"]
+    return itinerary_event(Itinerary.model_validate(itinerary), [Problem.model_validate(p) for p in problems],
+                           TripRequest.model_validate(request) if request else None)["data"]
 
 
 class PostgresTrips:
@@ -62,13 +65,13 @@ class PostgresTrips:
         """None if the trip doesn't exist or isn't this user's: the API answers 404 for both."""
         with self.pool.connection() as conn:
             row = conn.execute(
-                "SELECT id, thread_id, created_at, itinerary, problems FROM trips WHERE id = %s AND user_id = %s",
+                "SELECT id, thread_id, created_at, request, itinerary, problems FROM trips WHERE id = %s AND user_id = %s",
                 (trip_id, user_id),
             ).fetchone()
         if row is None:
             return None
         return {"id": row["id"], "thread_id": row["thread_id"], "created_at": row["created_at"],
-                "plan": to_plan(row["itinerary"], row["problems"])}
+                "plan": to_plan(row["itinerary"], row["problems"], row["request"])}
 
 
 class MemoryTrips:
@@ -99,5 +102,5 @@ class MemoryTrips:
         for r in self.rows.values():
             if r["id"] == trip_id and r["user_id"] == user_id:
                 return {"id": r["id"], "thread_id": r["thread_id"], "created_at": r["created_at"],
-                        "plan": to_plan(r["itinerary"], r["problems"])}
+                        "plan": to_plan(r["itinerary"], r["problems"], r["request"])}
         return None

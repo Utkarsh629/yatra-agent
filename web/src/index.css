@@ -115,6 +115,8 @@
   --animate-skeleton: skeleton 1.2s ease-in-out infinite;
   --animate-beacon: beacon 1.6s ease-out infinite;
   --animate-swap: swap .45s cubic-bezier(.4, 0, .2, 1) both;
+  /* The trip timeline: each day's line grows down to the next dot (days start 0.3s apart). */
+  --animate-grow-line: grow-line .5s ease-out both;
 
   @keyframes lift {
     to { opacity: 0; transform: translateY(-200px) scale(.28); }
@@ -141,6 +143,10 @@
   @keyframes beacon {
     0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 45%, transparent); }
     100% { box-shadow: 0 0 0 8px color-mix(in oklab, var(--accent) 0%, transparent); }
+  }
+  @keyframes grow-line {  /* scale only: Tailwind's -translate-x-1/2 uses the separate `translate` property */
+    from { transform: scaleY(0); }
+    to { transform: none; }
   }
   @keyframes swap {
     0% { transform: scale(1.25, .7); }

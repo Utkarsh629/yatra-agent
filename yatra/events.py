@@ -22,6 +22,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from yatra.critic import UNFIXABLE_HEADLINE, UNFIXABLE_SUGGESTION, Problem
 from yatra.itinerary import Itinerary, leg_view
+from yatra.models import TripRequest
+from yatra.tools.transport import last_day_note
 from yatra.llm import FALLBACK_ERRORS, log_failure
 from yatra.tools.destinations import PickInfo, cost_text, pick_breakdown_text, pick_total_text
 
@@ -46,7 +48,10 @@ def tool_step(name: str, args: dict) -> str:
     return f"Running {name}…"
 
 
-def itinerary_event(itinerary: Itinerary, problems: list[Problem]) -> Event:
+def itinerary_event(itinerary: Itinerary, problems: list[Problem], request: TripRequest | None = None) -> Event:
+    """request: this turn's TripRequest, for the budget fields (None: they are None, and the UI hides them).
+    Fields after "legs" were added for the boarding pass; trips saved before them lack them."""
+    budget = request.total_budget() if request else None
     unfixable = any(p.severity == "fail" and not p.fixable for p in problems)  # same rule as finalize
     return event("itinerary", {
         "itinerary": itinerary.model_dump(mode="json"),  # mode="json": plain JSON types only
@@ -59,6 +64,11 @@ def itinerary_event(itinerary: Itinerary, problems: list[Problem]) -> Event:
         "per_person_text": itinerary.cost.per_person_text(),
         "legs": [leg_view("Getting there", itinerary.outbound).model_dump(),
                  leg_view("Coming back", itinerary.return_trip, back=True).model_dump()],
+        "budget_total_inr": budget,
+        "budget_text": itinerary.cost.budget_text(budget) if budget else None,
+        # The plan's own last-day assumption (last_day_note), shown under the last day. None when the plan was made
+        # under an older rule (its assumptions say something else): the UI must never contradict the plan.
+        "last_day_text": note if (note := last_day_note(itinerary.return_trip)) in itinerary.assumptions else None,
     })
 
 
@@ -68,7 +78,7 @@ def plan_from_state(values: dict) -> dict:
     itinerary = values.get("best_itinerary")
     if itinerary is None:
         raise ValueError("This thread has no finished plan. Finish a plan in the chat first.")
-    return itinerary_event(itinerary, values.get("best_critique", []))["data"]
+    return itinerary_event(itinerary, values.get("best_critique", []), values.get("request"))["data"]
 
 
 def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
@@ -76,6 +86,7 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
     (sent while a node runs); results come from "updates" (sent when it ends). Only this turn's
     updates are used, never the saved state: it still holds the last turn's candidates and plan."""
     best: tuple[Itinerary, list[Problem]] | None = None  # this turn's best attempt, from the Critic
+    request: TripRequest | None = None  # this turn's request: Intake sets it (the fake graph's router does)
     for mode, chunk in chunks:
         if mode == "custom":  # sent by yatra/progress.py: a slow node starting, or a tool call
             text = chunk["step"] if "step" in chunk else tool_step(chunk["tool"], chunk["args"])
@@ -87,6 +98,8 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
                 yield event("route", update["route"])
             elif node == "critic":
                 best = (update["best_itinerary"], update["best_critique"])
+            if update.get("request") is not None:
+                request = update["request"]
             for message in update.get("messages", []):
                 if isinstance(message, AIMessage):
                     yield event("reply", message.text)
@@ -98,7 +111,7 @@ def to_events(chunks: Iterable[tuple[str, Any]]) -> Iterator[Event]:
                     **info.model_dump(),  # note, footnote, assumptions: the same pieces as the reply text
                 })
             if node == "finalize" and best is not None:
-                yield itinerary_event(*best)
+                yield itinerary_event(*best, request)
 
 
 TURN_DEADLINE_S = 150.0

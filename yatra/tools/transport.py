@@ -55,6 +55,9 @@ class TrainRoute(BaseModel):
     # Exact departures, when checked: they replace slot / return_slot everywhere a time is worked out.
     departs_at: Clock | None = None
     return_departs_at: Clock | None = None
+    # Exact timetable arrivals at the far station, when checked; otherwise arrival = departure + hours.
+    arrives_at: Clock | None = None
+    return_arrives_at: Clock | None = None
     runs_days: str | None = None  # set only for non-daily trains, e.g. "6 days a week"
     hours: float = Field(gt=0)
     fares_inr: dict[TrainClass, int]
@@ -170,7 +173,6 @@ class TransportOption(BaseModel):
     from_city: str
     to_hub: str  # station or airport
     slot: Slot | None = None  # rough departure time; known only for curated trains
-    hours: float
     fare_min_inr: int  # one way, per person; equal to fare_max_inr for trains
     fare_max_inr: int
     source: Literal["curated", "distance_estimate"]  # every price is shown as "estimated" either way
@@ -181,7 +183,13 @@ class TransportOption(BaseModel):
     return_name: str | None = None
     departs_at: str | None = None  # curated trains only, when checked: exact "HH:MM" (beats slot)
     return_departs_at: str | None = None  # the same for the return train (beats return_slot)
+    arrives_at: str | None = None  # curated trains only, when checked: exact arrival at to_hub
+    return_arrives_at: str | None = None  # the same for the return train, at from_city's station
     runs_days: str | None = None  # non-daily trains: "6 days a week"
+    hours: float  # the train or flight itself, station to station
+    # Flights (curated and estimated): time at the airports, on top of hours. Door-to-door checks (day 1) add it;
+    # the flight's own times and the leg text leave it out.
+    airport_hours: float = 0
 
 
 class TransportResult(BaseModel):
@@ -273,7 +281,7 @@ class StaticRoutes:
                         destination,
                     ),
                     return_slot=r.return_slot, departs_at=r.departs_at, return_departs_at=r.return_departs_at,
-                    runs_days=r.runs_days,
+                    arrives_at=r.arrives_at, return_arrives_at=r.return_arrives_at, runs_days=r.runs_days,
                     return_name=f"{r.train} ({r.return_number})" if r.return_number else r.train,
                 )
                 for r in self.trains if r.origin == origin.name and r.destination == destination.name
@@ -282,7 +290,7 @@ class StaticRoutes:
         return [
             TransportOption(
                 id=slug("flight", r.origin, r.destination), mode="flight", name="Flight",
-                from_city=r.origin, to_hub=r.airport, hours=r.hours,
+                from_city=r.origin, to_hub=r.airport, hours=r.hours, airport_hours=self.rates.flight.overhead_hours,
                 fare_min_inr=r.fare_min_inr, fare_max_inr=r.fare_max_inr, source="curated",
                 check_live_url=flights_url(r.origin, r.airport),
                 last_mile=last_mile(destination.airport_km, self.rates.last_mile, destination),
@@ -333,7 +341,9 @@ class DistanceEstimate:
         return [TransportOption(
             id=slug("flight", "est", origin.name, destination.name), mode="flight", name="Flight (estimated)",
             from_city=origin.name, to_hub=destination.nearest_airport or destination.name,
-            hours=half_hours(straight_km / flight.speed_kmph + flight.overhead_hours),
+            # The door-to-door total is rounded as before; hours is that minus the airport time (both on the 0.5 h grid).
+            hours=half_hours(straight_km / flight.speed_kmph + flight.overhead_hours) - flight.overhead_hours,
+            airport_hours=flight.overhead_hours,
             fare_min_inr=round(midpoint * (1 - flight.range_spread)),
             fare_max_inr=round(midpoint * (1 + flight.range_spread)),
             source="distance_estimate", check_live_url=flights_url(origin.name, destination.name),
@@ -397,8 +407,8 @@ def run_search(mode: Mode, origin: str, destination: str) -> tuple[str, Transpor
 
 
 def journey_hours(option: TransportOption) -> float:
-    """Door to door: the train or flight plus the road leg to the destination town."""
-    return option.hours + (option.last_mile.hours if option.last_mile else 0)
+    """Door to door: the train or flight, the time at the airports, and the road leg to the destination town."""
+    return option.hours + option.airport_hours + (option.last_mile.hours if option.last_mile else 0)
 
 
 def clock_hours(text: str) -> float:
@@ -440,9 +450,23 @@ def clock(total_minutes: float) -> str:
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
+def station_arrival(option: TransportOption, depart_hour: float, arrives_at: str | None) -> tuple[int, float]:
+    """(days after departure, hour) the train or flight itself reaches its far station: the checked timetable arrival
+    when there is one, else departure + hours. Shared by the leg times shown and the day-1 check."""
+    end = depart_hour + option.hours
+    if arrives_at is None:
+        days_later, hour = divmod(end, 24)  # divmod: (quotient, remainder)
+        return int(days_later), hour
+    hour = clock_hours(arrives_at)
+    return round((end - hour) / 24), hour  # the day count that matches the journey's length
+
+
 def journey_end(leg: TransportOption) -> tuple[int, float]:
-    """(days after departure, arrival time in minutes after midnight), from the shared departure hours."""
-    days_later, arrival_hours = divmod(departure_hour(leg) + journey_hours(leg), 24)  # divmod: (quotient, remainder)
+    """(days after departure, arrival in town in minutes after midnight): the station arrival, then the airport
+    time and the road leg."""
+    days, hour = station_arrival(leg, departure_hour(leg), leg.arrives_at)
+    rest = leg.airport_hours + (leg.last_mile.hours if leg.last_mile else 0)
+    days_later, arrival_hours = divmod(days * 24 + hour + rest, 24)
     return int(days_later), arrival_hours * 60
 
 

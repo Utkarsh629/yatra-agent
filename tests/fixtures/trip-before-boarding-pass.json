@@ -1,0 +1,236 @@
+{
+  "exported_at": "2026-12-02",
+  "plan": {
+    "itinerary": {
+      "destination": "Shimla",
+      "days": [
+        {
+          "day": 1,
+          "title": "Arrival & Ridge Promenade",
+          "activities": [
+            {
+              "start": "11:30",
+              "end": "13:00",
+              "title": "Guided tour of Gaiety Heritage Cultural Complex",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "15:00",
+              "end": "16:30",
+              "title": "Gentle stroll around The Ridge and landmark Christ Church",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "17:00",
+              "end": "18:30",
+              "title": "Leisurely stroll along upper Mall Road",
+              "effort": "easy",
+              "suits": []
+            }
+          ]
+        },
+        {
+          "day": 2,
+          "title": "Colonial Heritage & Jakhu Ropeway",
+          "activities": [
+            {
+              "start": "10:00",
+              "end": "12:00",
+              "title": "Guided tour of Rashtrapati Niwas Viceregal Lodge and manicured lawns",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "12:30",
+              "end": "14:00",
+              "title": "Visit Himachal State Museum",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "15:30",
+              "end": "17:30",
+              "title": "Short drive and ropeway ride up to Jakhu viewpoint",
+              "effort": "easy",
+              "suits": []
+            }
+          ]
+        },
+        {
+          "day": 3,
+          "title": "Excursion to Green Valley & Kufri",
+          "activities": [
+            {
+              "start": "09:30",
+              "end": "12:30",
+              "title": "Day drive to Green Valley viewpoint and Kufri Nature Park",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "14:00",
+              "end": "16:30",
+              "title": "Scenic drive through pine forests around Chini Bungalow",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "17:00",
+              "end": "18:30",
+              "title": "Tea and sunset views at a highway scenic viewpoint cafe",
+              "effort": "easy",
+              "suits": []
+            }
+          ]
+        },
+        {
+          "day": 4,
+          "title": "Heritage Rail & Annandale Grounds",
+          "activities": [
+            {
+              "start": "10:00",
+              "end": "12:30",
+              "title": "Heritage Toy Train ride experience from Shimla to Taradevi",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "14:00",
+              "end": "16:00",
+              "title": "Drive down to Annandale ground and Army Heritage Museum",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "16:30",
+              "end": "18:00",
+              "title": "Visit Sankat Mochan Temple complex with valley views",
+              "effort": "easy",
+              "suits": []
+            }
+          ]
+        },
+        {
+          "day": 5,
+          "title": "Souvenirs & Departure",
+          "activities": [
+            {
+              "start": "10:00",
+              "end": "12:00",
+              "title": "Short walk and souvenir shopping at Lakkar Bazaar",
+              "effort": "easy",
+              "suits": []
+            },
+            {
+              "start": "13:00",
+              "end": "15:00",
+              "title": "Sightseeing and photo stops near Scandal Point",
+              "effort": "easy",
+              "suits": []
+            }
+          ]
+        }
+      ],
+      "outbound": {
+        "id": "train-delhi-shimla-12311-3a",
+        "mode": "train",
+        "name": "Kalka Mail (12311)",
+        "travel_class": "3A",
+        "from_city": "Delhi",
+        "to_hub": "Kalka",
+        "slot": "overnight",
+        "hours": 6.0,
+        "fare_min_inr": 620,
+        "fare_max_inr": 620,
+        "source": "curated",
+        "check_live_url": "https://www.irctc.co.in/nget/train-search",
+        "last_mile": {
+          "km": 80,
+          "fare_per_person_inr": 400,
+          "hours": 2.5
+        }
+      },
+      "return_trip": {
+        "id": "train-delhi-shimla-12311-3a",
+        "mode": "train",
+        "name": "Kalka Mail (12311)",
+        "travel_class": "3A",
+        "from_city": "Delhi",
+        "to_hub": "Kalka",
+        "slot": "overnight",
+        "hours": 6.0,
+        "fare_min_inr": 620,
+        "fare_max_inr": 620,
+        "source": "curated",
+        "check_live_url": "https://www.irctc.co.in/nget/train-search",
+        "last_mile": {
+          "km": 80,
+          "fare_per_person_inr": 400,
+          "hours": 2.5
+        }
+      },
+      "cost": {
+        "people": 4,
+        "days": 5,
+        "transport_per_person_min_inr": 2040,
+        "transport_per_person_max_inr": 2040,
+        "ground_per_person_inr": 12500,
+        "per_person_min_inr": 14540,
+        "per_person_max_inr": 14540,
+        "total_min_inr": 58160,
+        "total_max_inr": 58160,
+        "excludes": []
+      },
+      "notes": "Mall Road and Ridge are pedestrian-only zones; local taxis or golf carts can be hired near access barriers to minimize steep walking for seniors.",
+      "assumptions": [
+        "Pace not given; planned at a moderate pace.",
+        "Return departure time unknown; the last day ends by 16:00.",
+        "No flight options found from Delhi to Shimla.",
+        "Stay, food, local travel and entry fees estimated at ₹2,500 per person per day × 5 days (nights on an overnight train are not deducted).",
+        "Return fare and journey time assumed the same as the outbound direction.",
+        "All prices are estimates; check live prices before booking."
+      ]
+    },
+    "problems": [],
+    "unfixable": false,
+    "unfixable_text": null,
+    "cost_text": "about ₹58,160 for the group",
+    "per_person_text": "about ₹14,540 per person",
+    "legs": [
+      {
+        "title": "Getting there by train",
+        "mode": "train",
+        "lines": [
+          {
+            "kind": "main",
+            "text": "Kalka Mail (12311), 3A, departs overnight, about 6 h to Kalka, ₹620 per person (estimated)."
+          },
+          {
+            "kind": "road",
+            "text": "Then about 80 km by road (~2.5 h, ₹400 per person, estimated)."
+          }
+        ],
+        "source_text": "Fare from our route list",
+        "check_url": "https://www.irctc.co.in/nget/train-search"
+      },
+      {
+        "title": "Coming back by train",
+        "mode": "train",
+        "lines": [
+          {
+            "kind": "road",
+            "text": "first about 80 km by road (~2.5 h, ₹400 per person, estimated) to Kalka."
+          },
+          {
+            "kind": "main",
+            "text": "Then Kalka Mail (12311), 3A, departs overnight, about 6 h from Kalka to Delhi, ₹620 per person (estimated)."
+          }
+        ],
+        "source_text": "Fare from our route list",
+        "check_url": "https://www.irctc.co.in/nget/train-search"
+      }
+    ]
+  }
+}

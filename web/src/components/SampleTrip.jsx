@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import ItineraryPanel from './ItineraryPanel.jsx'
+import TripPanel from './TripPanel.jsx'
 
 // The no-login sample: a real plan exported by scripts/export_sample.py into public/, served as a
 // static file by Vite or Vercel. No API call, so it works even while the backend sleeps.
@@ -49,7 +49,7 @@ export default function SampleTrip({ onBack }) {
           <p className="rounded-md bg-marigold-soft px-3 py-2 text-sm text-ink">
             Sample trip: a real plan Yatra made on {exported}. Prices are estimates.
           </p>
-          <ItineraryPanel plan={sample.plan} headingRef={headingRef} />
+          <TripPanel plan={sample.plan} headingRef={headingRef} />
         </>
       )}
     </div>

@@ -6,7 +6,8 @@ from pydantic import ValidationError
 from yatra.critic import check_arrival_day
 from yatra.itinerary import Activity, DayPlan, Itinerary, leg_view, trip_cost
 from yatra.tools.transport import (
-    SEAT_CLASSES, DistanceEstimate, TrainRoute, day_one_start, distance_km, for_model, last_day_end, last_day_note,
+    SEAT_CLASSES, DistanceEstimate, TrainRoute, day_one_start, distance_km, for_model, journey_end, journey_hours,
+    last_day_end, last_day_note,
     load_cities, load_flight_routes, load_rates, load_train_routes, resolve_origin, run_search, search_transport,
 )
 
@@ -179,10 +180,12 @@ def test_chennai_bengaluru_trains_offer_seat_classes_only():
 
 def test_exact_times_drive_day_one_and_the_planner_data():
     brindavan = chennai_bengaluru("12639", "CC")
-    _, arrival, earliest = day_one_start(brindavan)  # 07:40 + 6.3 h = 13:58, then 1 h to settle in
-    assert (round(arrival), round(earliest)) == (13 * 60 + 58, 14 * 60 + 58)
+    _, arrival, earliest = day_one_start(brindavan)  # the timetable's 14:00 (not 07:40 + 6.3 h), then 1 h to settle in
+    assert (round(arrival), round(earliest)) == (14 * 60, 15 * 60)
     data = for_model(brindavan)
-    assert (data["departs"], data["day1_starts_from"], data["last_day_ends_by"]) == ("07:40", "14:58", "14:15")
+    assert (data["departs"], data["day1_starts_from"], data["last_day_ends_by"]) == ("07:40", "15:00", "14:15")
+    # Without a timetable arrival: departure + hours, as before.
+    assert journey_end(brindavan.model_copy(update={"arrives_at": None})) == (0, 13 * 60 + 58)
     assert "runs" not in data  # daily
     assert for_model(chennai_bengaluru("12007", "EC"))["runs"] == "6 days a week"
 
@@ -226,3 +229,65 @@ def test_exact_times_are_validated(bad):
     with pytest.raises(ValidationError):
         TrainRoute(origin="A", destination="B", station="S", train="T", number="1", slot="morning",
                    departs_at=bad, hours=1, fares_inr={"CC": 1})
+
+
+# ---- boarding-pass times (leg_view.departs / arrives): the same hours the leg text and the Critic use ----
+
+def test_leg_times_follow_the_leg_text():
+    from yatra.itinerary import leg_times
+    brindavan = chennai_bengaluru("12639", "CC")
+    # Checked timetable arrivals (arrives_at / return_arrives_at): exact, no "~" (6.3 h alone would say ~13:58).
+    assert leg_times(brindavan) == ("07:40", "14:00")
+    assert leg_times(brindavan, back=True) == ("15:15", "21:15")  # 12640's own times, not 15:15 + 6.3 h
+    kalka = next(o for o in search_transport("train", "Delhi", dest("Shimla")).options if o.travel_class == "3A")
+    assert kalka.arrives_at is None  # no timetable arrival: departure + hours, approximate
+    # Station to station: Delhi ~22:00 -> Kalka ~04:00, not Shimla 06:30 (the 2.5 h road leg is excluded).
+    assert kalka.last_mile.hours == 2.5
+    assert leg_times(kalka) == ("~22:00", "~04:00 (+1)")
+    assert leg_times(kalka, back=True) == ("~19:00", "~01:00 (+1)")  # Kalka -> Delhi; the road to Kalka comes before
+    assert "around 19:00 (assumed)" in leg_view("Coming back", kalka, back=True).lines[1].text
+    view = leg_view("Getting there", brindavan)
+    assert (view.departs, view.arrives) == ("07:40", "14:00")
+    assert (leg_view("Getting there", None).departs, leg_view("Getting there", None).arrives) == (None, None)
+
+
+def test_only_the_checked_brindavan_rows_have_arrival_times():
+    rows = [r for r in load_train_routes() if r.arrives_at or r.return_arrives_at]
+    assert [(r.number, r.departs_at, r.arrives_at, r.return_departs_at, r.return_arrives_at) for r in rows] == [
+        ("12639", "07:40", "14:00", "15:15", "21:15"),  # Chennai -> Bengaluru, 12640 back
+        ("12640", "15:15", "21:15", "07:40", "14:00"),  # Bengaluru -> Chennai, 12639 back
+    ]
+    back = next(o for o in search_transport("train", "Bengaluru", dest("Chennai")).options if "12640" in o.name)
+    from yatra.itinerary import leg_times
+    assert (leg_times(back), leg_times(back, back=True)) == (("15:15", "21:15"), ("07:40", "14:00"))
+
+
+
+def test_exact_arrival_after_midnight_counts_the_day():
+    from yatra.itinerary import leg_times
+    night = chennai_bengaluru("12639", "CC").model_copy(update={"departs_at": "22:00", "arrives_at": "04:18"})
+    assert leg_times(night) == ("22:00", "04:18 (+1)")  # 22:00 + 6.3 h lands after midnight
+
+
+def test_flight_times_leave_out_the_airport_overhead():
+    """The flight's own times: departure + flight hours. The airport time stays in the door-to-door checks."""
+    from yatra.itinerary import leg_times
+    flight = search_transport("flight", "Delhi", dest("Leh")).options[0]
+    overhead = load_rates().flight.overhead_hours
+    assert flight.source == "distance_estimate" and flight.airport_hours == overhead == 0.5
+    assert flight.hours == 1.0 and journey_hours(flight) == 1.5  # door to door: unchanged, airport time included
+    assert leg_times(flight) == ("~08:00", "~09:00")
+    assert leg_times(flight, back=True) == ("~19:00", "~20:00")
+    assert journey_end(flight) == (0, 9.5 * 60)  # the day-1 check still lands at 09:30
+    # The leg text says the flight time too, so it matches the times shown.
+    assert "about 1 h to Leh" in leg_view("Getting there", flight).lines[0].text
+
+
+def test_curated_flights_get_the_airport_time_in_the_day_one_check():
+    """Eval case seniors-udaipur: Mumbai -> Udaipur, 1.3 h flight. Door to door gained the 0.5 h airport time."""
+    from yatra.itinerary import leg_times
+    flight = search_transport("flight", "Mumbai", dest("Udaipur")).options[0]
+    assert flight.source == "curated" and (flight.hours, flight.airport_hours) == (1.3, 0.5)
+    assert journey_hours(flight) == pytest.approx(1.8)
+    assert for_model(flight)["day1_starts_from"] == "10:48"  # was 10:18: 08:00 + 1.3 + 0.5 + 1 h settling in
+    assert leg_times(flight) == ("~08:00", "~09:18")  # the shown times stay the flight's own

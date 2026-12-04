@@ -198,6 +198,47 @@ def test_plan_from_state_builds_the_event_data():
     assert data["itinerary"]["destination"] == "Shimla"
 
 
+def test_itinerary_event_adds_the_boarding_pass_fields():
+    """Additive fields, from the same Python the plan text uses: nothing existing renamed or removed."""
+    data = itinerary_event(PLAN, [], TRIP)["data"]
+    assert {"itinerary", "problems", "unfixable", "unfixable_text", "cost_text", "per_person_text", "legs"} < set(data)
+    assert data["budget_total_inr"] == 40_000
+    assert data["budget_text"] == PLAN.cost.budget_text(40_000)
+    assert data["last_day_text"] in PLAN.assumptions  # the very same sentence
+    assert all(leg["departs"] and leg["arrives"] for leg in data["legs"])
+    no_request = itinerary_event(PLAN, [])["data"]
+    assert (no_request["budget_total_inr"], no_request["budget_text"]) == (None, None)
+
+
+def test_streamed_and_exported_plans_carry_the_turns_budget():
+    streamed = list(to_events([
+        ("updates", {"intake": {"request": TRIP}}),
+        ("updates", {"critic": {"best_itinerary": PLAN, "best_critique": []}}),
+        ("updates", {"finalize": {"messages": [AIMessage("Shimla plan")]}}),
+    ]))[-1]
+    assert streamed["event"] == "itinerary" and streamed["data"]["budget_total_inr"] == 40_000
+    exported = plan_from_state({"best_itinerary": PLAN, "best_critique": [], "request": TRIP})
+    assert exported == streamed["data"]
+
+
+def test_a_trip_saved_before_the_boarding_pass_still_loads():
+    """The pre-change sample (a real plan, 2026-12-02): stored JSON without departs_at / runs_days etc. Rebuilt on
+    read, it gets leg times and the last-day text; with no request stored, the budget fields are None (UI hides)."""
+    import json
+    from pathlib import Path
+    from yatra.api.trips import to_plan
+    old = json.loads((Path(__file__).parent / "fixtures" / "trip-before-boarding-pass.json").read_text())["plan"]
+    assert "departs" not in old["legs"][0] and "budget_text" not in old
+    plan = to_plan(old["itinerary"], old["problems"])
+    assert plan["itinerary"]["destination"] == "Shimla" and len(plan["itinerary"]["days"]) == 5
+    assert (plan["legs"][0]["departs"], plan["legs"][0]["arrives"]) == ("~22:00", "~04:00 (+1)")  # Delhi -> Kalka
+    assert (plan["budget_total_inr"], plan["budget_text"]) == (None, None)
+    # Its last-day assumption predates last_day_note ("...the last day ends by 16:00."): no note, nothing contradicted.
+    assert plan["last_day_text"] is None
+    # Leg text is rebuilt with today's wording (as for every saved trip), and the times agree with it.
+    assert plan["legs"][1]["departs"] == "~19:00" and "around 19:00 (assumed)" in plan["legs"][1]["lines"][1]["text"]
+
+
 def test_plan_from_state_refuses_a_thread_without_a_plan():
     with pytest.raises(ValueError, match="no finished plan"):
         plan_from_state({"candidates": []})

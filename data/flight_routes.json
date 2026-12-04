@@ -1,5 +1,5 @@
 {
-  "note": "Curated flight routes: supported origin city -> dataset destination. Typical one-way economy fare range per person (booked a few weeks ahead vs last minute), shown as estimates. Every field was drafted by Claude: 'unsure' lists what still needs a spot-check.",
+  "note": "Curated flight routes: supported origin city -> dataset destination. hours = the flight itself; door-to-door checks add the airport time (transport_rates flight.overhead_hours). Typical one-way economy fare range per person (booked a few weeks ahead vs last minute), shown as estimates. Every field was drafted by Claude: 'unsure' lists what still needs a spot-check.",
   "routes": [
     {"origin": "Bengaluru", "destination": "Goa", "airport": "Goa (Dabolim or Mopa)", "hours": 1.2, "fare_min_inr": 2500, "fare_max_inr": 6000, "unsure": ["hours", "fare_min_inr", "fare_max_inr"]},
     {"origin": "Delhi", "destination": "Goa", "airport": "Goa (Dabolim or Mopa)", "hours": 2.5, "fare_min_inr": 4500, "fare_max_inr": 9500, "unsure": ["hours", "fare_min_inr", "fare_max_inr"]},

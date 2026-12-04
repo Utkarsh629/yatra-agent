@@ -20,17 +20,22 @@ def plan(monkeypatch) -> dict:
     return next(e["data"] for e in events if e["event"] == "itinerary")
 
 
+REQUEST = fake_graph.TRIP.model_dump(mode="json")  # the request the fake plan was made from
+
+
 def check_store(store, plan: dict, ravi: int = 1, priya: int = 2, thread: str = "1:a") -> None:
     """The same behaviour from both stores. ravi and priya are user ids; Neon passes real test users."""
-    store.save(ravi, thread, plan, {"origin": "Delhi"})
+    store.save(ravi, thread, plan, None)  # a row without a request (rows saved before it was stored)
     [first] = store.list(ravi)
-    store.save(ravi, thread, plan, None)  # re-plan in the same chat
+    # Rebuilt from the stored itinerary: leg times and the last-day text are there; the budget fields can't be.
+    assert store.get(ravi, first["id"])["plan"] == {**plan, "budget_total_inr": None, "budget_text": None}
+    store.save(ravi, thread, plan, REQUEST)  # re-plan in the same chat
     [again] = store.list(ravi)
     assert again["id"] == first["id"] and again["created_at"] == first["created_at"]  # replaced, not added
     assert (again["destination"], again["days"]) == (plan["itinerary"]["destination"], len(plan["itinerary"]["days"]))
 
     store.save(priya, thread, {**plan, "problems": []}, None)  # another user can't overwrite it
-    assert store.get(ravi, first["id"])["plan"] == plan
+    assert store.get(ravi, first["id"])["plan"] == plan  # with its request: exactly the live event
     assert store.get(ravi, first["id"])["thread_id"] == thread
     assert store.list(priya) == []
     assert store.get(priya, first["id"]) is None  # someone else's trip

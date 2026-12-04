@@ -141,7 +141,6 @@
         "from_city": "Delhi",
         "to_hub": "Kalka",
         "slot": "overnight",
-        "hours": 6.0,
         "fare_min_inr": 620,
         "fare_max_inr": 620,
         "source": "curated",
@@ -150,7 +149,16 @@
           "km": 80,
           "fare_per_person_inr": 400,
           "hours": 2.5
-        }
+        },
+        "return_slot": null,
+        "return_name": null,
+        "departs_at": null,
+        "return_departs_at": null,
+        "arrives_at": null,
+        "return_arrives_at": null,
+        "runs_days": null,
+        "hours": 6.0,
+        "airport_hours": 0.0
       },
       "return_trip": {
         "id": "train-delhi-shimla-12311-3a",
@@ -160,7 +168,6 @@
         "from_city": "Delhi",
         "to_hub": "Kalka",
         "slot": "overnight",
-        "hours": 6.0,
         "fare_min_inr": 620,
         "fare_max_inr": 620,
         "source": "curated",
@@ -169,7 +176,16 @@
           "km": 80,
           "fare_per_person_inr": 400,
           "hours": 2.5
-        }
+        },
+        "return_slot": null,
+        "return_name": null,
+        "departs_at": null,
+        "return_departs_at": null,
+        "arrives_at": null,
+        "return_arrives_at": null,
+        "runs_days": null,
+        "hours": 6.0,
+        "airport_hours": 0.0
       },
       "cost": {
         "people": 4,
@@ -213,7 +229,9 @@
           }
         ],
         "source_text": "Fare from our route list",
-        "check_url": "https://www.irctc.co.in/nget/train-search"
+        "check_url": "https://www.irctc.co.in/nget/train-search",
+        "departs": "~22:00",
+        "arrives": "~04:00 (+1)"
       },
       {
         "title": "Coming back by train",
@@ -225,12 +243,17 @@
           },
           {
             "kind": "main",
-            "text": "Then Kalka Mail (12311), 3A, departs overnight, about 6 h from Kalka to Delhi, ₹620 per person (estimated)."
+            "text": "Then Kalka Mail (12311), 3A, departs around 19:00 (assumed), about 6 h from Kalka to Delhi, ₹620 per person (estimated)."
           }
         ],
         "source_text": "Fare from our route list",
-        "check_url": "https://www.irctc.co.in/nget/train-search"
+        "check_url": "https://www.irctc.co.in/nget/train-search",
+        "departs": "~19:00",
+        "arrives": "~01:00 (+1)"
       }
-    ]
+    ],
+    "budget_total_inr": null,
+    "budget_text": null,
+    "last_day_text": null
   }
 }

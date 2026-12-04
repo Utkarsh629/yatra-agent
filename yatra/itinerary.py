@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from yatra.models import Destination, Pace, TripRequest
 from yatra.tools.transport import (
     CLASS_NAMES, LATEST_LAST_DAY_END_MINUTES, Mode, TransportOption, clock, departure_text, flights_url,
-    last_day_note, mode_label, return_departure_text, runs_text,
+    departure_hour, last_day_note, mode_label, return_departure, return_departure_text, runs_text, station_arrival,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,6 +92,14 @@ class TripCost(BaseModel):
             return f"about ₹{self.per_person_min_inr:,} per person"
         return f"about ₹{self.per_person_min_inr:,}–{self.per_person_max_inr:,} per person"
 
+    def budget_text(self, budget: int) -> str:
+        """"for 4 · ₹12,000 under your budget": the highest total against the group's budget (the same total
+        the Critic's budget check and the eval's `passed` use)."""
+        gap = budget - self.total_max_inr
+        verdict = "right on your budget" if gap == 0 else \
+            f"₹{abs(gap):,} {'under' if gap > 0 else 'over'} your budget"
+        return f"for {self.people} · {verdict}"
+
     def total_text(self) -> str:
         """The group total as shown to the user; always says what it leaves out."""
         if self.total_min_inr == self.total_max_inr:
@@ -138,6 +146,23 @@ class LegView(BaseModel):
     lines: list[LegLine]
     source_text: str | None  # where the price comes from; None when the leg isn't priced
     check_url: str | None  # live-price search; built by our code, never by the model
+    # Big clock times on the boarding pass ("06:00", "~22:00"; arrives "~11:00 (+1)"). Default None: added later,
+    # so trips saved before them still load (the UI hides the times).
+    departs: str | None = None
+    arrives: str | None = None
+
+
+def leg_times(option: TransportOption, back: bool = False) -> tuple[str, str]:
+    """(departs, arrives) of the train or flight itself, station to station: road legs and airport time excluded
+    (both stay in the door-to-door checks). Departure from the hours the leg text, the Critic and the Planner use
+    (departure_hour going, return_departure coming back). Arrival: station_arrival (the checked timetable time when
+    the route has one, else departure + hours). "~" = not an exact timetable time."""
+    hour, exact, arrives_at = ((return_departure(option)[0], option.return_departs_at is not None,
+                                option.return_arrives_at) if back
+                               else (departure_hour(option), option.departs_at is not None, option.arrives_at))
+    days_later, arrival = station_arrival(option, hour, arrives_at)
+    later = f" (+{days_later})" if days_later else ""
+    return f"{'' if exact else '~'}{clock(hour * 60)}", f"{arrives_at or f'~{clock(arrival * 60)}'}{later}"
 
 
 def leg_view(label: str, option: TransportOption | None, back: bool = False) -> LegView:
@@ -167,8 +192,9 @@ def leg_view(label: str, option: TransportOption | None, back: bool = False) -> 
             lines = [main_line, LegLine(kind="road", text=f"Then {road_text}.")]
     # The flights link searches origin -> destination; the IRCTC link has no direction.
     url = flights_url(option.to_hub, option.from_city) if back and option.mode == "flight" else option.check_live_url
+    departs, arrives = leg_times(option, back)
     return LegView(title=f"{label} by {mode_label(option.mode, road.km if road else None)}", mode=option.mode, lines=lines,
-                   source_text=SOURCE_TEXT[option.source], check_url=url)
+                   source_text=SOURCE_TEXT[option.source], check_url=url, departs=departs, arrives=arrives)
 
 
 def leg_text(label: str, option: TransportOption | None, back: bool = False) -> list[str]:

@@ -140,6 +140,18 @@ def test_per_person_text():
     assert cost_with(12_500, 15_000).per_person_text() == "about ₹12,500–15,000 per person"
 
 
+@pytest.mark.parametrize("budget, text", [
+    (60_000, "for 4 · ₹1,840 under your budget"),
+    (50_000, "for 4 · ₹8,160 over your budget"),
+    (58_160, "for 4 · right on your budget"),
+])
+def test_budget_text_uses_the_highest_total(budget, text):
+    cost = TripCost(people=4, days=5, transport_per_person_min_inr=2_000, transport_per_person_max_inr=2_040,
+                    ground_per_person_inr=12_500, per_person_min_inr=14_500, per_person_max_inr=14_540,
+                    total_min_inr=58_000, total_max_inr=58_160, excludes=[])
+    assert cost.budget_text(budget) == text
+
+
 def test_leg_view_for_the_ui():
     assert leg_view("Getting there", None) == LegView(
         title="Getting there", mode=None, lines=[LegLine(kind="main", text="not priced (no data).")],

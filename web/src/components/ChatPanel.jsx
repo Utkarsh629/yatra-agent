@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, endsSession, streamChat } from '../api.js'
 import { initialProgress, progressReducer } from '../progress.js'
 import Composer from './Composer.jsx'
-import ItineraryPanel from './ItineraryPanel.jsx'
 import Header from './Header.jsx'
 import MessageList from './MessageList.jsx'
 import RailVehicle from './RailVehicle.jsx'
 import Scene from './Scene.jsx'
+import TripPanel from './TripPanel.jsx'
 import TripSkeleton from './TripSkeleton.jsx'
 import Welcome from './Welcome.jsx'
 
@@ -206,12 +206,8 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
               {planRunning ? (
                 <TripSkeleton />
               ) : shownPlan ? (
-                <ItineraryPanel plan={shownPlan} headingRef={planHeadingRef} />
-              ) : (
-                <p className="rounded-md border border-dashed border-line p-6 text-center text-muted">
-                  Your day-by-day plan will appear here.
-                </p>
-              )}
+                <TripPanel plan={shownPlan} headingRef={planHeadingRef} />
+              ) : null /* no plan yet: the sky stays empty */}
             </aside>
           </div>
         </main>
