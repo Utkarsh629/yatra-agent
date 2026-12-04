@@ -1,13 +1,10 @@
 // The landscape behind every screen: sky (the body's background), stars, two hills, a railway line,
-// and the sun/moon orb that switches the theme. All decoration except the orb, which is a real button.
+// and the sun/moon orb that switches the theme. All decoration except the orb, which is always a real
+// button when it shows: a screen hides it at widths where its content would cover it.
 import { useId } from 'react'
+import { STARS } from '../scene.js'
 import { themeToggleProps } from '../theme.js'
 
-// [cx, cy, r, transition delay in s]
-const STARS = [
-  [210, 110, 1.4, 0.2], [430, 190, 1.1, 0.35], [690, 100, 1.5, 0.5], [930, 170, 1.1, 0.3],
-  [1110, 80, 1.3, 0.45], [90, 300, 1.1, 0.6], [1330, 290, 1, 0.4], [560, 320, 1.1, 0.55],
-]
 
 // The railway sits RAIL_FROM_BOTTOM viewBox units above the bottom. With xMidYMax slice the SVG scales
 // by max(width/1440, height/1060) and is pinned to the bottom, so this CSS puts a layer exactly on the line
@@ -15,32 +12,28 @@ const STARS = [
 const RAIL_FROM_BOTTOM = 1060 - 1010
 const RAIL_BOTTOM = `calc(max(100cqw / 1440, 100cqh / 1060) * ${RAIL_FROM_BOTTOM})`
 
-// The sun/moon drawing, shared by both modes so they always match. A shade circle in the sky colour
-// slides over the orb: off it by day, a crescent by night (index.css, .orb-shade).
-function OrbArt({ clipId, className = '' }) {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 88 88" className={`size-22 ${className}`}>
-      <clipPath id={clipId}><circle cx="44" cy="44" r="28" /></clipPath>
-      <circle cx="44" cy="44" r="28" className="fill-orb" />
-      <g clipPath={`url(#${clipId})`}>
-        <circle className="orb-shade fill-sky" cx="44" cy="44" r="27" />
-      </g>
-    </svg>
-  )
-}
+// The orb's space: 88px at top/right 96px, plus its tooltip (128px wide, centred below, y 188-218).
+// A column of width cw centred in a viewport w stays 24px clear of it when w >= cw + 456; add ~17px for a
+// scrollbar (media queries count it, the layout doesn't). Each screen passes its own breakpoint as showFrom:
+//   Welcome 800 -> min-[1280px]   chat 1120 -> min-[1600px]   sample trip 640 -> min-[1120px]   landing 416 -> min-[900px]
+// (static class strings, so Tailwind finds them). Below it the orb is hidden and the header/corner toggle is the control.
 
-const ORB_PLACE = 'top-24 right-24 hidden size-22 sm:block' // hidden on phones: the header toggle is there
-
-// The orb as the theme switch: only on open-sky screens (welcome, signed-out landing), above the content.
-export function OrbButton({ theme, onToggle, clipId }) {
+// The sun/moon. A shade circle in the sky colour slides over the orb: off it by day, a crescent by night (index.css).
+export function OrbButton({ theme, onToggle, clipId, showFrom }) {
   return (
     <button {...themeToggleProps(theme, onToggle)}
-      className={`group fixed z-20 rounded-full ${ORB_PLACE} focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent`}>
-      <OrbArt clipId={clipId}
-        className="transition-[scale,filter] duration-300 group-hover:scale-[1.07] group-hover:drop-shadow-[0_0_18px_var(--glow)] group-focus-visible:scale-[1.07] group-focus-visible:drop-shadow-[0_0_18px_var(--glow)] motion-reduce:transition-none" />
-      {/* aria-hidden: the button's aria-label already says this */}
+      className={`group fixed top-24 right-24 z-20 hidden size-22 rounded-full ${showFrom} focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent`}>
+      <svg aria-hidden="true" viewBox="0 0 88 88"
+        className="size-22 transition-[scale,filter] duration-300 group-hover:scale-[1.07] group-hover:drop-shadow-[0_0_18px_var(--glow)] group-focus-visible:scale-[1.07] group-focus-visible:drop-shadow-[0_0_18px_var(--glow)] motion-reduce:transition-none">
+        <clipPath id={clipId}><circle cx="44" cy="44" r="28" /></clipPath>
+        <circle cx="44" cy="44" r="28" className="fill-orb" />
+        <g clipPath={`url(#${clipId})`}>
+          <circle className="orb-shade fill-sky" cx="44" cy="44" r="27" />
+        </g>
+      </svg>
+      {/* aria-hidden: the button's aria-label already says this. Fixed width (w-32): Welcome's spacing relies on it. */}
       <span aria-hidden="true"
-        className="glass pointer-events-none absolute top-full left-1/2 mt-1 -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-text opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+        className="glass pointer-events-none absolute top-full left-1/2 mt-1 w-32 -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-center text-xs font-medium text-text opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
         {theme === 'dark' ? 'Switch to day' : 'Switch to night'}
       </span>
     </button>
@@ -49,9 +42,8 @@ export function OrbButton({ theme, onToggle, clipId }) {
 
 // children: placed on the railway line (step 4's vehicles). The layer is 0 high with its bottom on the
 // rails, so a child with `absolute bottom-0` stands on the track.
-// interactive: the orb is a button (open-sky screens). Otherwise it is drawn in the background layer,
-// behind the panels, and the header's toggle is the control.
-export default function Scene({ theme, onToggleTheme, interactive = false, children }) {
+// orbShowFrom: the breakpoint class from which the orb shows (see above).
+export default function Scene({ theme, onToggleTheme, orbShowFrom, children }) {
   const clipId = useId() // unique per scene, so two scenes' clip paths never clash
   return (
     <>
@@ -67,10 +59,9 @@ export default function Scene({ theme, onToggleTheme, interactive = false, child
             d="M0 960 C 200 905, 360 940, 560 895 S 900 930, 1100 885 S 1320 915, 1440 905 L1440 1060 L0 1060 Z" />
           <path d="M0 1010 L1440 1010" className="stroke-accent" strokeWidth="1.5" strokeDasharray="3 10" fill="none" />
         </svg>
-        {!interactive && <div className={`absolute ${ORB_PLACE}`}><OrbArt clipId={clipId} /></div>}
         <div data-railway className="absolute inset-x-0 h-0" style={{ bottom: RAIL_BOTTOM }}>{children}</div>
       </div>
-      {interactive && <OrbButton theme={theme} onToggle={onToggleTheme} clipId={clipId} />}
+      <OrbButton theme={theme} onToggle={onToggleTheme} clipId={clipId} showFrom={orbShowFrom} />
     </>
   )
 }

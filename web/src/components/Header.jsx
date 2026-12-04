@@ -28,20 +28,21 @@ export function ThemeToggle({ theme, onToggle, className = '' }) {
   )
 }
 
-export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewChat, onLogOut }) {
+// showWordmark false (Welcome): the wordmark keeps its space but is hidden, from screen readers too.
+export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewChat, onLogOut, showWordmark = true }) {
   return (
     // glass draws all four borders and is generated after border-x-0, so ! keeps only the bottom one.
     <header className="glass sticky top-0 z-10 border-x-0! border-t-0!">
       <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3">
         {/* Visible "याtra"; screen readers get the plain name once. */}
-        <h1 className="font-heading text-[30px] leading-none">
+        <h1 className={`font-heading text-[30px] leading-none ${showWordmark ? '' : 'invisible'}`}>
           <span aria-hidden="true"><span lang="hi" className="text-accent-text">या</span>tra</span>
           <span className="sr-only">Yatra</span>
         </h1>
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
         <p className="mr-auto ml-1 truncate text-sm text-muted">
           <span className="sr-only">Signed in as </span>{name}
         </p>
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
         <button type="button" onClick={onOpenTrips} className={quietButton}>My trips</button>
         <button type="button" onClick={onNewChat} className={quietButton}>New chat</button>
         <button type="button" onClick={onLogOut} className={quietButton}>Log out</button>

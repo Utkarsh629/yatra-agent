@@ -2,15 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, endsSession, streamChat } from '../api.js'
 import Composer from './Composer.jsx'
 import ItineraryPanel from './ItineraryPanel.jsx'
+import Header from './Header.jsx'
 import MessageList from './MessageList.jsx'
 import Scene from './Scene.jsx'
+import Welcome from './Welcome.jsx'
 
 const DROPPED = 'The connection dropped before the answer arrived. Send your message again to continue this chat.'
-
-const EXAMPLES = [
-  'Hill station in December for 4 of us from Delhi, budget ₹60k',
-  'Goa jaana hai 4 din, budget 30k, 2 log, Mumbai se',
-]
 
 // An opened saved trip starts the chat with a note and its plan; the server thread carries the rest.
 function seedMessages(trip) {
@@ -26,7 +23,9 @@ function seedMessages(trip) {
 // Owns one chat: its messages, its server thread id, the turn in progress, and which plan is shown.
 // Wide screens (lg) show the chat and the plan side by side; narrow ones switch between them.
 // App remounts it (a new `key`) for "New chat", which resets all of this state.
-export default function ChatPanel({ token, initialTrip, theme, onToggleTheme, onUnauthorized, onOpenTrips }) {
+// It also draws the screen's Scene and Header, because both depend on whether the chat is still empty.
+// header: Header's props (name, onNewChat, onLogOut, theme…); onOpenTrips is shared with it.
+export default function ChatPanel({ token, initialTrip, header, onUnauthorized, onOpenTrips }) {
   // useState(() => ...) runs once: an opened trip seeds the chat only when the panel is created.
   const [messages, setMessages] = useState(() => seedMessages(initialTrip))
   const [draft, setDraft] = useState('')
@@ -127,63 +126,50 @@ export default function ChatPanel({ token, initialTrip, theme, onToggleTheme, on
     if (initialTrip) planHeadingRef.current?.focus()
   }, [initialTrip])
 
+  // Welcome replaces the columns until the first message.
+  const welcome = messages.length === 0
   return (
-    // Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
-    // keeps streaming and the draft survives while the plan is open.
-    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
-      {/* Open sky until the first message: then the orb is decoration and the header toggle is the control. */}
-      <Scene theme={theme} onToggleTheme={onToggleTheme} interactive={messages.length === 0} />
-      <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
-        {messages.length === 0 ? (
-          <section aria-labelledby="start-heading" className="space-y-3">
-            <h2 id="start-heading" className="text-lg font-medium">Where do you want to go?</h2>
-            <p className="text-muted">
-              Say who's travelling, from where, your budget and the kind of place. English or Hinglish both work.
-            </p>
-            <p id="examples-label" className="pt-2 text-sm font-medium text-muted">Try:</p>
-            {/* Full width on mobile; from sm up each button is only as wide as its text. */}
-            <ul aria-labelledby="examples-label" className="flex flex-col gap-2 sm:items-start">
-              {EXAMPLES.map((example) => (
-                <li key={example} className="w-full sm:w-auto">
-                  <button type="button" onClick={() => { setDraft(example); inputRef.current?.focus() }}
-                    className="flex w-full items-center justify-between gap-3 rounded-md bg-accent/10 px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto">
-                    {example}
-                    <span aria-hidden="true" className="text-accent-text">→</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <p className="pt-2 text-sm text-muted">
-              Or{' '}
-              <button type="button" onClick={onOpenTrips}
-                className="rounded-sm font-medium text-accent-text underline underline-offset-2 hover:text-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-                open a saved trip
-              </button>
-            </p>
-          </section>
-        ) : (
-          <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}
-            onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} />
-        )}
-        <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
-          disabled={streaming} inputRef={inputRef} />
-      </div>
+    <>
+      {/* The orb shows only where the content column clears it (Scene: Welcome 800px, chat 1120px). */}
+      <Scene theme={header.theme} onToggleTheme={header.onToggleTheme}
+        orbShowFrom={welcome ? 'min-[1280px]:block' : 'min-[1600px]:block'} />
+      {/* Welcome shows the big wordmark, so the header's small one waits for the first message. */}
+      <Header {...header} onOpenTrips={onOpenTrips} showWordmark={!welcome} />
+      {welcome ? (
+        <main>
+          <Welcome draft={draft} onDraftChange={setDraft} onSend={send} sending={streaming}
+            inputRef={inputRef} onOpenTrips={onOpenTrips} />
+        </main>
+      ) : (
+        <main className="mx-auto max-w-6xl px-4 pt-6">
+          {/* Two columns from lg up. Below that, `view` hides one with CSS (not unmounting it), so a turn
+              keeps streaming and the draft survives while the plan is open. */}
+          <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-start lg:gap-8">
+            <div className={`${view === 'plan' ? 'hidden' : 'flex'} flex-col gap-6 lg:flex`}>
+              <MessageList messages={messages} streaming={streaming} shownPlanId={shownPlanId}
+                onPick={(name) => send(`Plan a trip to ${name}`)} onShowPlan={showPlan} />
+              <Composer value={draft} onChange={setDraft} onSend={() => send(draft)}
+                disabled={streaming} inputRef={inputRef} />
+            </div>
 
-      {/* The plan column scrolls on its own beside the chat; tabIndex 0 lets keyboard users scroll it. */}
-      <aside aria-label="Trip plan" tabIndex={0}
-        className={`${view === 'plan' ? 'block' : 'hidden'} pb-8 focus-visible:outline-2 focus-visible:outline-accent lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pr-2`}>
-        <button type="button" onClick={backToChat}
-          className="mb-4 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden">
-          <span aria-hidden="true">← </span>Back to chat
-        </button>
-        {shownPlan ? (
-          <ItineraryPanel plan={shownPlan} headingRef={planHeadingRef} />
-        ) : (
-          <p className="rounded-md border border-dashed border-line p-6 text-center text-muted">
-            Your day-by-day plan will appear here.
-          </p>
-        )}
-      </aside>
-    </div>
+            {/* The plan column scrolls on its own beside the chat; tabIndex 0 lets keyboard users scroll it. */}
+            <aside aria-label="Trip plan" tabIndex={0}
+              className={`${view === 'plan' ? 'block' : 'hidden'} pb-8 focus-visible:outline-2 focus-visible:outline-accent lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pr-2`}>
+              <button type="button" onClick={backToChat}
+                className="mb-4 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden">
+                <span aria-hidden="true">← </span>Back to chat
+              </button>
+              {shownPlan ? (
+                <ItineraryPanel plan={shownPlan} headingRef={planHeadingRef} />
+              ) : (
+                <p className="rounded-md border border-dashed border-line p-6 text-center text-muted">
+                  Your day-by-day plan will appear here.
+                </p>
+              )}
+            </aside>
+          </div>
+        </main>
+      )}
+    </>
   )
 }
