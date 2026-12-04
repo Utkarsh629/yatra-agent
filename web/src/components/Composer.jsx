@@ -23,7 +23,8 @@ export default function Composer({ value, onChange, onSend, disabled, inputRef, 
     button: `min-h-11 shrink-0 rounded-xl bg-btn px-5 font-medium text-btn-text enabled:hover:opacity-90 ${focusRing} disabled:cursor-not-allowed disabled:bg-btn/60 dark:disabled:bg-btn/40`,
     note: 'px-3 pt-1 pb-1 text-[13px] text-muted',
   } : {
-    form: 'sticky bottom-0 -mx-4 border-t border-line bg-surface px-4 pt-3 pb-4',
+    // Glass, so the railway (and its vehicle) shows through under it. ! keeps only glass's top border.
+    form: 'glass sticky bottom-0 -mx-4 border-x-0! border-b-0! px-4 pt-3 pb-4',
     row: 'flex items-end gap-2',
     input: 'block max-h-48 min-h-11 w-full resize-none rounded-md field-sizing-content border border-line bg-raised px-3 py-2 text-base text-ink placeholder:text-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent/30',
     button: `shrink-0 rounded-md bg-accent px-4 py-2 font-medium text-surface hover:bg-accent-strong ${focusRing} disabled:cursor-not-allowed disabled:opacity-60`,

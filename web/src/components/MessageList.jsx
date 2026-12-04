@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import PickCards from './PickCards.jsx'
-import StepsTimeline from './StepsTimeline.jsx'
+import PlanningProgress from './PlanningProgress.jsx'
 
 // RULE: every text here comes from the server or the model. It is rendered as React text
 // (escaped), never as HTML. whitespace-pre-wrap keeps the replies' line breaks and numbered lists.
@@ -36,19 +36,19 @@ export default function MessageList({ messages, streaming, shownPlanId, onPick, 
   }, [messages])
 
   return (
-    // role="log": new entries are announced; aria-busy holds them until the turn has finished.
-    <div role="log" aria-label="Conversation" aria-busy={streaming} className="space-y-4">
+    // role="log": new entries are announced. No aria-busy: it would hold back the progress card's status line.
+    <div role="log" aria-label="Conversation" className="space-y-4">
       {messages.map((m) =>
         m.role === 'user' ? (
-          // Narrow and lightly tinted: the assistant's content is the focus.
-          <div key={m.id} className="ml-auto max-w-[75%] rounded-md bg-accent/10 px-3 py-2 text-ink sm:max-w-[60%]">
+          // Narrow and lightly tinted: the assistant's content is the focus. Slides in from the right.
+          <div key={m.id} className="ml-auto max-w-[75%] rounded-md bg-accent/10 px-3 py-2 text-ink sm:max-w-[60%] motion-safe:animate-from-right">
             <span className="sr-only">You: </span>
             <p className="whitespace-pre-wrap break-words">{m.text}</p>
           </div>
         ) : (
           <div key={m.id} className="space-y-2">
             <span className="sr-only">Yatra: </span>
-            <StepsTimeline steps={m.steps} pending={m.pending} />
+            <PlanningProgress progress={m.progress} steps={m.steps} pending={m.pending} />
             {m.plan ? (
               <PlanCard plan={m.plan} shown={m.id === shownPlanId} onShow={() => onShowPlan(m.id)} />
             ) : m.picks?.picks.length > 0 ? (

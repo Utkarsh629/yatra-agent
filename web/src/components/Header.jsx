@@ -29,13 +29,14 @@ export function ThemeToggle({ theme, onToggle, className = '' }) {
 }
 
 // showWordmark false (Welcome): the wordmark keeps its space but is hidden, from screen readers too.
-export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewChat, onLogOut, showWordmark = true }) {
+// popIn: it pops in as Welcome leaves (the first send).
+export default function Header({ name, theme, onToggleTheme, onOpenTrips, onNewChat, onLogOut, showWordmark = true, popIn = false }) {
   return (
     // glass draws all four borders and is generated after border-x-0, so ! keeps only the bottom one.
     <header className="glass sticky top-0 z-10 border-x-0! border-t-0!">
       <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3">
         {/* Visible "याtra"; screen readers get the plain name once. */}
-        <h1 className={`font-heading text-[30px] leading-none ${showWordmark ? '' : 'invisible'}`}>
+        <h1 className={`font-heading text-[30px] leading-none ${!showWordmark ? 'invisible' : popIn ? 'motion-safe:animate-pop' : ''}`}>
           <span aria-hidden="true"><span lang="hi" className="text-accent-text">या</span>tra</span>
           <span className="sr-only">Yatra</span>
         </h1>

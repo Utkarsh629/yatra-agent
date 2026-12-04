@@ -100,11 +100,53 @@
   --font-heading: "Rozha One", ui-serif, Georgia, serif;
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 
-  /* A new step slides in; the current station glows. Used only behind motion-safe: */
+  /* All used only behind motion-safe: (reduced motion gets instant state changes). */
   --animate-arrive: arrive 350ms ease-out both;
   --animate-station: station 1.6s ease-out infinite;
   /* Welcome's groups rise in one after another (each sets its own animation-delay). */
   --animate-rise: rise 0.9s ease-out both;
+  /* The first send: Welcome leaves (0.55s), then the chat arrives. */
+  --animate-lift: lift .55s cubic-bezier(.4, 0, .2, 1) forwards;
+  --animate-sink: sink .55s cubic-bezier(.4, 0, .2, 1) forwards;
+  --animate-slide-away: slide-away .55s cubic-bezier(.4, 0, .2, 1) forwards;
+  --animate-pop: pop .45s cubic-bezier(.4, 0, .2, 1) both;
+  --animate-from-right: from-right .45s cubic-bezier(.4, 0, .2, 1) both;
+  /* Planning: skeleton bars pulse, the current stage glows, the vehicle squashes and stretches on a swap. */
+  --animate-skeleton: skeleton 1.2s ease-in-out infinite;
+  --animate-beacon: beacon 1.6s ease-out infinite;
+  --animate-swap: swap .45s cubic-bezier(.4, 0, .2, 1) both;
+
+  @keyframes lift {
+    to { opacity: 0; transform: translateY(-200px) scale(.28); }
+  }
+  @keyframes sink {
+    to { opacity: 0; transform: translateY(32px); }
+  }
+  @keyframes slide-away {
+    to { opacity: 0; transform: translate(-48px, 40px); }
+  }
+  @keyframes pop {
+    0% { opacity: 0; transform: scale(.6); }
+    70% { opacity: 1; transform: scale(1.08); }
+    100% { opacity: 1; transform: none; }
+  }
+  @keyframes from-right {
+    from { opacity: 0; transform: translateX(32px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes skeleton {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .45; }
+  }
+  @keyframes beacon {
+    0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 45%, transparent); }
+    100% { box-shadow: 0 0 0 8px color-mix(in oklab, var(--accent) 0%, transparent); }
+  }
+  @keyframes swap {
+    0% { transform: scale(1.25, .7); }
+    45% { transform: scale(.85, 1.15); }
+    100% { transform: none; }
+  }
 
   @keyframes arrive {
     from { opacity: 0; transform: translateY(-4px); }

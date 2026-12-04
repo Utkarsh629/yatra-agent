@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, endsSession, streamChat } from '../api.js'
+import { initialProgress, progressReducer } from '../progress.js'
 import Composer from './Composer.jsx'
 import ItineraryPanel from './ItineraryPanel.jsx'
 import Header from './Header.jsx'
 import MessageList from './MessageList.jsx'
+import RailVehicle from './RailVehicle.jsx'
 import Scene from './Scene.jsx'
+import TripSkeleton from './TripSkeleton.jsx'
 import Welcome from './Welcome.jsx'
+
+const LEAVE_MS = 550 // Welcome's exit on the first send (index.css: lift, sink, slide-away)
 
 const DROPPED = 'The connection dropped before the answer arrived. Send your message again to continue this chat.'
 
@@ -32,28 +37,52 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   const [streaming, setStreaming] = useState(false)
   const [shownPlanId, setShownPlanId] = useState(initialTrip?.id ?? null) // the turn whose plan the panel shows
   const [view, setView] = useState(initialTrip ? 'plan' : 'chat') // narrow screens only: 'chat' or 'plan'
+  const [leaving, setLeaving] = useState(false) // Welcome is playing its exit after the first send
+  const [arrived, setArrived] = useState(false) // the chat replaced Welcome: the header wordmark pops in
   // Refs hold values that must not trigger a re-render: the thread id is only read when sending.
   const threadId = useRef(initialTrip?.thread_id ?? null) // an opened trip continues its own chat
   const controller = useRef(null)
   const inputRef = useRef(null)
   const planHeadingRef = useRef(null)
+  const leaveTimer = useRef(null)
 
   // Leaving the chat (log out, new chat) cancels a turn still streaming.
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => () => {
+    controller.current?.abort()
+    clearTimeout(leaveTimer.current)
+  }, [])
 
   // Change one message by id. setMessages(fn) gets the latest list, even between quick events.
   function updateTurn(id, change) {
     setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...change(m) } : m)))
   }
 
+  // Feed one event into a turn's planning progress (progress.js). Only real events move it.
+  const advance = (id, action) => updateTurn(id, (m) => ({ progress: progressReducer(m.progress, action) }))
+
+  // The first send from Welcome: keep Welcome on screen for its exit, then show the chat. The request
+  // starts at once; events arriving meanwhile are kept. Reduced motion: straight to the chat.
+  function leaveWelcome() {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setArrived(true)
+      return
+    }
+    setLeaving(true)
+    leaveTimer.current = setTimeout(() => {
+      setLeaving(false)
+      setArrived(true)
+    }, LEAVE_MS)
+  }
+
   async function send(text) {
     const message = text.trim()
     if (!message || streaming) return
     const turnId = crypto.randomUUID()
+    if (messages.length === 0) leaveWelcome()
     setMessages((list) => [
       ...list,
       { id: crypto.randomUUID(), role: 'user', text: message },
-      { id: turnId, role: 'assistant', text: '', steps: [], picks: null, pending: true },
+      { id: turnId, role: 'assistant', text: '', steps: [], picks: null, pending: true, progress: initialProgress },
     ])
     setDraft('')
     setStreaming(true)
@@ -64,22 +93,30 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
       const events = await streamChat({ token, message, threadId: threadId.current, signal: controller.current.signal })
       for await (const { event, data } of events) {
         if (event === 'thread') threadId.current = data
-        else if (event === 'step') updateTurn(turnId, (m) => ({ steps: [...m.steps, data] }))
-        else if (event === 'reply') {
+        else if (event === 'route') advance(turnId, { type: 'route', route: data }) // which stages to show
+        else if (event === 'step') {
+          updateTurn(turnId, (m) => ({ steps: [...m.steps, data] }))
+          advance(turnId, { type: 'step', text: data })
+        } else if (event === 'reply') {
           answered = true
           updateTurn(turnId, (m) => ({ text: m.text ? `${m.text}\n\n${data}` : data }))
+          advance(turnId, { type: 'end' })
         } else if (event === 'candidates') updateTurn(turnId, () => ({ picks: data })) // picks + note, footnote, assumptions
         else if (event === 'itinerary') {
           updateTurn(turnId, () => ({ plan: data })) // each turn keeps its own plan
           setShownPlanId(turnId) // a new plan replaces the one in the panel
+          advance(turnId, { type: 'end' })
         }
         else if (event === 'error') {
           answered = true
           updateTurn(turnId, () => ({ text: data, error: true }))
+          advance(turnId, { type: 'error' })
         }
-        // 'route' is only for the server's daily count.
       }
-      if (!answered) updateTurn(turnId, () => ({ text: DROPPED, error: true })) // the stream just ended
+      if (!answered) { // the stream just ended
+        updateTurn(turnId, () => ({ text: DROPPED, error: true }))
+        advance(turnId, { type: 'error' })
+      }
     } catch (error) {
       if (error.name === 'AbortError') return // we cancelled it; this chat is going away
       if (endsSession(error)) {
@@ -95,6 +132,7 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
       // The daily limit isn't a fault, so it gets the amber info style instead of red.
       const limit = error instanceof ApiError && error.status === 429
       updateTurn(turnId, () => (limit ? { text, info: true } : { text, error: true }))
+      advance(turnId, { type: 'error' })
     } finally {
       // Runs after return too. If the chat was unmounted these updates are simply ignored.
       updateTurn(turnId, () => ({ pending: false }))
@@ -115,6 +153,10 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
   }
 
   const shownPlan = messages.find((m) => m.id === shownPlanId)?.plan
+  // The latest turn with progress drives the railway vehicle; while it is a running plan turn, a skeleton
+  // takes the trip panel. If it ends without an itinerary, shownPlanId never moved: the old plan returns.
+  const turn = messages.findLast((m) => m.progress)
+  const planRunning = Boolean(turn?.pending && turn.progress.route === 'plan')
 
   // Put the cursor back in the box once a turn finishes.
   useEffect(() => {
@@ -126,19 +168,21 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
     if (initialTrip) planHeadingRef.current?.focus()
   }, [initialTrip])
 
-  // Welcome replaces the columns until the first message.
-  const welcome = messages.length === 0
+  // Welcome replaces the columns until the first message (and while it plays its exit).
+  const welcome = messages.length === 0 || leaving
   return (
     <>
       {/* The orb shows only where the content column clears it (Scene: Welcome 800px, chat 1120px). */}
       <Scene theme={header.theme} onToggleTheme={header.onToggleTheme}
-        orbShowFrom={welcome ? 'min-[1280px]:block' : 'min-[1600px]:block'} />
+        orbShowFrom={welcome ? 'min-[1280px]:block' : 'min-[1600px]:block'}>
+        {!welcome && turn && <RailVehicle progress={turn.progress} />}
+      </Scene>
       {/* Welcome shows the big wordmark, so the header's small one waits for the first message. */}
-      <Header {...header} onOpenTrips={onOpenTrips} showWordmark={!welcome} />
+      <Header {...header} onOpenTrips={onOpenTrips} showWordmark={!welcome} popIn={arrived} />
       {welcome ? (
         <main>
-          <Welcome draft={draft} onDraftChange={setDraft} onSend={send} sending={streaming}
-            inputRef={inputRef} onOpenTrips={onOpenTrips} />
+          <Welcome draft={draft} onDraftChange={setDraft} onSend={send} sending={streaming || leaving}
+            inputRef={inputRef} onOpenTrips={onOpenTrips} leaving={leaving} />
         </main>
       ) : (
         <main className="mx-auto max-w-6xl px-4 pt-6">
@@ -159,7 +203,9 @@ export default function ChatPanel({ token, initialTrip, header, onUnauthorized, 
                 className="mb-4 rounded-md border border-line px-3 py-1.5 text-sm font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden">
                 <span aria-hidden="true">← </span>Back to chat
               </button>
-              {shownPlan ? (
+              {planRunning ? (
+                <TripSkeleton />
+              ) : shownPlan ? (
                 <ItineraryPanel plan={shownPlan} headingRef={planHeadingRef} />
               ) : (
                 <p className="rounded-md border border-dashed border-line p-6 text-center text-muted">
